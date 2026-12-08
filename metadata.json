@@ -1,0 +1,6 @@
+{
+  "name": "Courtline",
+  "description": "Real-time NBA player statistics, multi-season historical trends, custom player comparison studio, and live milestone push notifications.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

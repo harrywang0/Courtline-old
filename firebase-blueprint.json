@@ -1,0 +1,241 @@
+{
+  "entities": {
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Authenticated user display preferences, theme, watchlist, and NBA push notification rules.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication user UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name shown in the account menu.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "theme": {
+          "type": "string",
+          "description": "Preferred UI theme mode for day or night games.",
+          "enum": ["dark", "light"]
+        },
+        "defaultStatScope": {
+          "type": "string",
+          "description": "Default stat timeframe used in player profiles and comparisons.",
+          "enum": ["season", "career", "last20", "last10", "live"]
+        },
+        "favoriteTeam": {
+          "type": "string",
+          "description": "Favorite NBA team 3-letter tricode or empty string.",
+          "maxLength": 5,
+          "pattern": "^[A-Z]{0,5}$"
+        },
+        "favoritePlayerIds": {
+          "type": "array",
+          "description": "Bounded list (max 30) of watched NBA player IDs."
+        },
+        "notifyCloseGames": {
+          "type": "boolean",
+          "description": "Alert when a game is within 5 points in the 4th quarter."
+        },
+        "notifyOvertime": {
+          "type": "boolean",
+          "description": "Alert when any NBA game enters overtime."
+        },
+        "notifyTripleDoubles": {
+          "type": "boolean",
+          "description": "Alert when a player records a triple-double."
+        },
+        "notifyFortyPointGames": {
+          "type": "boolean",
+          "description": "Alert when a player reaches 40+ points in a live game."
+        },
+        "notifyCareerMilestones": {
+          "type": "boolean",
+          "description": "Alert when a player reaches a career scoring, assist, or rebounding milestone."
+        },
+        "notifyWatchlistOnly": {
+          "type": "boolean",
+          "description": "Restrict push alerts strictly to players on the user's watchlist."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-modified timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "theme",
+        "defaultStatScope",
+        "favoriteTeam",
+        "favoritePlayerIds",
+        "notifyCloseGames",
+        "notifyOvertime",
+        "notifyTripleDoubles",
+        "notifyFortyPointGames",
+        "notifyCareerMilestones",
+        "notifyWatchlistOnly",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedComparison": {
+      "title": "SavedComparison",
+      "description": "User-saved custom NBA player comparison preset (2 to 4 players).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Comparison document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Custom comparison title.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "playerIds": {
+          "type": "array",
+          "description": "Bounded array of 2 to 4 NBA player IDs."
+        },
+        "statScope": {
+          "type": "string",
+          "description": "Active stat scope for the saved comparison.",
+          "enum": ["season", "career", "last20", "last10", "live"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-modified timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "playerIds",
+        "statScope",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedAlert": {
+      "title": "SavedAlert",
+      "description": "Recorded NBA game event or player milestone alert in the user's alert history.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Alert document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerId": {
+          "type": "string",
+          "description": "Associated NBA player ID or game identifier.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerName": {
+          "type": "string",
+          "description": "Player or matchup label for the milestone.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "eventType": {
+          "type": "string",
+          "description": "Category of milestone or live game event.",
+          "enum": [
+            "close_game",
+            "overtime",
+            "triple_double",
+            "forty_point",
+            "milestone",
+            "game_final"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "description": "Short alert headline.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "detail": {
+          "type": "string",
+          "description": "Detailed stat line or game situation context.",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "read": {
+          "type": "boolean",
+          "description": "Whether the user has acknowledged the alert."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "playerId",
+        "playerName",
+        "eventType",
+        "title",
+        "detail",
+        "read",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Per-user preferences, theme mode, watched players, and push notification settings."
+    },
+    "/users/{userId}/comparisons/{comparisonId}": {
+      "schema": { "$ref": "#/entities/SavedComparison" },
+      "description": "Custom 2-to-4 player comparisons saved by the authenticated user."
+    },
+    "/users/{userId}/alertHistory/{alertId}": {
+      "schema": { "$ref": "#/entities/SavedAlert" },
+      "description": "User's saved game event and player milestone alert log."
+    }
+  }
+}

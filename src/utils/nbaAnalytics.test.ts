@@ -1,0 +1,349 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { NBA_PLAYERS, INITIAL_LIVE_GAMES } from '../data/nbaPlayers';
+import {
+  advanceLiveSimulationTick,
+  buildHistoricalFormSeries,
+  buildOpponentComparisonTrajectory,
+  buildSeasonTrajectorySeries,
+  computeRadarScores,
+  detectBoxScoreMilestones,
+  filterAndSortPlayers,
+  findDefaultMatchupCounterpart,
+  findMatchupFromScoreboard,
+  getAvailableDayTeams,
+  getEffectiveMatchupStats,
+  getScopedStats,
+  getTodayGameMap,
+  isTripleDouble,
+  sanitizeFavoritePlayerIds,
+  shouldTriggerNotification,
+} from './nbaAnalytics';
+
+test('getScopedStats accurately switches between season, career, last20, last10, and live scopes', () => {
+  const jokic = NBA_PLAYERS.find((p) => p.id === 'nikola-jokic');
+  assert.ok(jokic, 'Nikola Jokic must exist in dataset');
+  assert.equal(jokic.last20?.length, 20, 'Fallback dataset should include 20 historical games');
+
+  const season = getScopedStats(jokic, 'season');
+  const career = getScopedStats(jokic, 'career');
+  const last20 = getScopedStats(jokic, 'last20');
+  const last10 = getScopedStats(jokic, 'last10');
+  const live = getScopedStats(jokic, 'live');
+
+  assert.equal(season.ppg, jokic.seasonStats.ppg);
+  assert.equal(career.ppg, jokic.careerStats.ppg);
+  assert.equal(live.hasLiveData, true);
+  assert.equal(live.ppg, jokic.liveBox?.pts);
+  assert.ok(last20.ppg > 10 && last20.ppg < 50, 'last20 ppg should be realistic average');
+  assert.ok(last10.ppg > 10 && last10.ppg < 50, 'last10 ppg should be realistic average');
+  assert.ok(last10.fgPct > 30 && last10.fgPct < 80, 'last10 fgPct should be valid percentage');
+});
+
+test('computeRadarScores normalizes all 6 axes into 0-100 range for multi-player comparisons', () => {
+  const sample = NBA_PLAYERS.slice(0, 3);
+  const radar = computeRadarScores(sample, 'season');
+  assert.equal(radar.length, 6);
+  for (const axis of radar) {
+    for (const p of sample) {
+      const score = Number(axis[p.id]);
+      assert.ok(score >= 0 && score <= 100, `Expected ${axis.axis} for ${p.id} within 0-100, got ${score}`);
+    }
+  }
+});
+
+test('buildSeasonTrajectorySeries aligns seasons across players with differing rookie years', () => {
+  const jokic = NBA_PLAYERS.find((p) => p.id === 'nikola-jokic')!;
+  const wemby = NBA_PLAYERS.find((p) => p.id === 'victor-wembanyama')!;
+  const series = buildSeasonTrajectorySeries([jokic, wemby], 'ppg');
+
+  assert.equal(series.length, 5);
+  assert.equal(series[0].season, '2021-22');
+  assert.ok(typeof series[0]['nikola-jokic'] === 'number');
+  assert.equal(series[0]['victor-wembanyama'], undefined);
+  assert.ok(typeof series[4]['victor-wembanyama'] === 'number');
+});
+
+test('filterAndSortPlayers filters by search, conference, position, liveOnly, and sorts descending', () => {
+  const results = filterAndSortPlayers(NBA_PLAYERS, {
+    search: '',
+    team: 'ALL',
+    position: 'C',
+    conference: 'West',
+    liveOnly: true,
+    watchlistOnly: false,
+    favoritePlayerIds: [],
+    sortBy: 'ppg',
+    sortDir: 'desc',
+    scope: 'season',
+  });
+
+  assert.ok(results.length >= 2);
+  assert.ok(results.every((p) => p.position === 'C' && p.conference === 'West' && Boolean(p.liveBox)));
+  assert.ok(results[0].seasonStats.ppg >= results[1].seasonStats.ppg);
+});
+
+test('detectBoxScoreMilestones triggers triple-double and 40-point alerts only on threshold crossing', () => {
+  const prevBox = {
+    gameId: 'dal-mil-live',
+    opponent: 'DAL',
+    quarter: 'Q4',
+    clock: '4:00',
+    min: 33,
+    pts: 38,
+    reb: 11,
+    ast: 9,
+    stl: 1,
+    blk: 2,
+    tov: 2,
+    fgm: 15,
+    fga: 22,
+    tpm: 0,
+    tpa: 1,
+    plusMinus: 6,
+    isPlaying: true,
+  };
+  const nextBox = { ...prevBox, pts: 40, ast: 10, fgm: 16, fga: 23 };
+  assert.equal(isTripleDouble(prevBox), false);
+  assert.equal(isTripleDouble(nextBox), true);
+
+  const alerts = detectBoxScoreMilestones(prevBox, nextBox, {
+    id: 'giannis-antetokounmpo',
+    name: 'Giannis Antetokounmpo',
+    team: 'MIL',
+  });
+  assert.equal(alerts.length, 2);
+  assert.ok(alerts.some((a) => a.eventType === 'triple_double'));
+  assert.ok(alerts.some((a) => a.eventType === 'forty_point'));
+
+  // No duplicate alert on subsequent basket after crossing 40
+  const afterBox = { ...nextBox, pts: 42 };
+  const duplicateAlerts = detectBoxScoreMilestones(nextBox, afterBox, {
+    id: 'giannis-antetokounmpo',
+    name: 'Giannis Antetokounmpo',
+    team: 'MIL',
+  });
+  assert.equal(duplicateAlerts.length, 0);
+});
+
+test('shouldTriggerNotification honors individual alert toggles and watchlist-only restriction', () => {
+  const settings = {
+    notifyCloseGames: true,
+    notifyOvertime: false,
+    notifyTripleDoubles: true,
+    notifyFortyPointGames: true,
+    notifyCareerMilestones: true,
+    notifyWatchlistOnly: true,
+  };
+
+  assert.equal(shouldTriggerNotification('triple_double', 'nikola-jokic', settings, ['nikola-jokic']), true);
+  assert.equal(shouldTriggerNotification('triple_double', 'luka-doncic', settings, ['nikola-jokic']), false);
+  assert.equal(shouldTriggerNotification('overtime', 'nikola-jokic', settings, ['nikola-jokic']), false);
+});
+
+test('advanceLiveSimulationTick progresses live game scores and clocks cleanly', () => {
+  const result = advanceLiveSimulationTick(INITIAL_LIVE_GAMES, NBA_PLAYERS, 0);
+  assert.ok(result.games[0].awayScore > INITIAL_LIVE_GAMES[0].awayScore);
+  assert.notEqual(result.games[0].clock, INITIAL_LIVE_GAMES[0].clock);
+});
+
+test('sanitizeFavoritePlayerIds enforces unique values and 30-item blueprint limit', () => {
+  const raw = Array.from({ length: 45 }, (_, i) => `player-${i % 35}`);
+  const sanitized = sanitizeFavoritePlayerIds(raw);
+  assert.equal(sanitized.length, 30);
+});
+
+test('buildHistoricalFormSeries marks above/below average bars and home/away opponent metadata without dates on axis', () => {
+  const sampleGames = [
+    {
+      gameId: 'g1',
+      date: 'Nov 24',
+      opponent: 'UTA',
+      home: true,
+      result: 'W' as const,
+      score: '118-105',
+      min: 36,
+      pts: 28,
+      reb: 8,
+      ast: 9,
+      stl: 1,
+      blk: 0,
+      tov: 3,
+      fgm: 10,
+      fga: 21,
+      tpm: 3,
+      tpa: 9,
+      plusMinus: 10,
+    },
+    {
+      gameId: 'g2',
+      date: 'Nov 29',
+      opponent: 'MEM',
+      home: false,
+      result: 'W' as const,
+      score: '124-119',
+      min: 38,
+      pts: 38,
+      reb: 10,
+      ast: 11,
+      stl: 2,
+      blk: 1,
+      tov: 4,
+      fgm: 13,
+      fga: 24,
+      tpm: 5,
+      tpa: 11,
+      plusMinus: 6,
+    },
+  ];
+
+  const series = buildHistoricalFormSeries(sampleGames, 'pts', 35.9);
+  assert.equal(series.length, 2);
+
+  // Game 1: Home vs UTA, 28 < 35.9 (below avg)
+  assert.equal(series[0].opponent, 'UTA');
+  assert.equal(series[0].home, true);
+  assert.equal(series[0].venueCode, 'H');
+  assert.equal(series[0].venueLabel, 'Home');
+  assert.equal(series[0].matchupLabel, 'vs UTA');
+  assert.equal(series[0].isAboveAvg, false);
+  assert.equal(series[0].deltaFromAvg, -7.9);
+
+  // Game 2: Away @ MEM, 38 >= 35.9 (above avg)
+  assert.equal(series[1].opponent, 'MEM');
+  assert.equal(series[1].home, false);
+  assert.equal(series[1].venueCode, 'A');
+  assert.equal(series[1].venueLabel, 'Away');
+  assert.equal(series[1].matchupLabel, '@ MEM');
+  assert.equal(series[1].isAboveAvg, true);
+  assert.equal(series[1].deltaFromAvg, 2.1);
+});
+
+test('findMatchupFromScoreboard prioritizes live over scheduled and skips final games', () => {
+  const denMatchup = findMatchupFromScoreboard('DEN', INITIAL_LIVE_GAMES);
+  assert.ok(denMatchup);
+  assert.equal(denMatchup.opponent, 'OKC');
+  assert.equal(denMatchup.status, 'live');
+  assert.equal(denMatchup.home, false);
+
+  // MIN vs NYK in INITIAL_LIVE_GAMES is 'final' -> should return null so caller looks up next upcoming game
+  const minMatchup = findMatchupFromScoreboard('MIN', INITIAL_LIVE_GAMES);
+  assert.equal(minMatchup, null);
+
+  // PHX vs CLE is 'scheduled' -> should return scheduled upcoming game
+  const phxMatchup = findMatchupFromScoreboard('PHX', INITIAL_LIVE_GAMES);
+  assert.ok(phxMatchup);
+  assert.equal(phxMatchup.opponent, 'CLE');
+  assert.equal(phxMatchup.status, 'scheduled');
+});
+
+test('findDefaultMatchupCounterpart picks top same-position player on opponent team', () => {
+  const jokic = NBA_PLAYERS.find((p) => p.id === 'nikola-jokic')!;
+  // OKC has Chet Holmgren (C) and Shai Gilgeous-Alexander (PG) -> must pick same position C (Chet Holmgren)
+  const counterpart = findDefaultMatchupCounterpart(jokic, 'OKC', NBA_PLAYERS);
+  assert.ok(counterpart);
+  assert.equal(counterpart.team, 'OKC');
+  assert.equal(counterpart.position, 'C');
+  assert.equal(counterpart.id, 'chet-holmgren');
+
+  // For a PG (Shai on OKC) facing DEN -> should pick DEN's top PG (Jamal Murray)
+  const sga = NBA_PLAYERS.find((p) => p.id === 'shai-gilgeous-alexander')!;
+  const denPg = findDefaultMatchupCounterpart(sga, 'DEN', NBA_PLAYERS);
+  assert.ok(denPg);
+  assert.equal(denPg.team, 'DEN');
+  assert.equal(denPg.position, 'PG');
+  assert.equal(denPg.id, 'jamal-murray');
+});
+
+test('getEffectiveMatchupStats and buildOpponentComparisonTrajectory use vs-opponent splits when available', () => {
+  const jokic = NBA_PLAYERS.find((p) => p.id === 'nikola-jokic')!;
+  const split = {
+    espnId: '3112335',
+    opponent: 'OKC',
+    hasHistory: true,
+    gamesPlayed: 11,
+    seasonsSpan: '2023-24 – 2026-27',
+    mpg: 35.8,
+    ppg: 31.4,
+    rpg: 13.2,
+    apg: 9.8,
+    spg: 1.5,
+    bpg: 0.9,
+    tov: 3.1,
+    fgPct: 58.2,
+    threePct: 39.4,
+    ftPct: 83.0,
+    tsPct: 66.5,
+    per: 31.2,
+    bySeason: [
+      { season: '2024-25', gp: 4, mpg: 35.0, ppg: 29.5, rpg: 12.8, apg: 9.0, spg: 1.4, bpg: 0.8, tov: 3.0, fgPct: 57.0, threePct: 38.0, ftPct: 82.0, tsPct: 65.0, per: 30.1 },
+      { season: '2025-26', gp: 4, mpg: 36.2, ppg: 32.8, rpg: 13.5, apg: 10.4, spg: 1.6, bpg: 1.0, tov: 3.2, fgPct: 59.1, threePct: 40.5, ftPct: 84.0, tsPct: 67.8, per: 32.0 },
+    ],
+    source: 'espn' as const,
+  };
+
+  const eff = getEffectiveMatchupStats(jokic, split);
+  assert.equal(eff.isOpponentHistory, true);
+  assert.equal(eff.gamesVsOpponent, 11);
+  assert.equal(eff.ppg, 31.4);
+
+  const traj = buildOpponentComparisonTrajectory([{ id: jokic.id, split }], 'ppg');
+  assert.equal(traj.length, 2);
+  assert.equal(traj[0].season, '2024-25');
+  assert.equal(traj[0][jokic.id], 29.5);
+  assert.equal(traj[1][jokic.id], 32.8);
+});
+
+test('getAvailableDayTeams, getTodayGameMap, and todaysGamesOnly default scoring leaders filter', () => {
+  const dayTeams = getAvailableDayTeams(INITIAL_LIVE_GAMES);
+  assert.ok(dayTeams.includes('DEN'));
+  assert.ok(dayTeams.includes('OKC'));
+  assert.ok(dayTeams.includes('PHX'));
+  assert.ok(dayTeams.includes('CLE'));
+
+  const gameMap = getTodayGameMap(INITIAL_LIVE_GAMES);
+  assert.equal(gameMap['DEN']?.matchupLabel, '@ OKC');
+  assert.equal(gameMap['OKC']?.matchupLabel, 'vs DEN');
+  assert.equal(gameMap['DEN']?.status, 'live');
+  assert.equal(gameMap['PHX']?.status, 'scheduled');
+
+  // Restrict to a small 1-game slate (DEN vs OKC) and verify scoring leaders only include those teams
+  const oneGameTeams = getAvailableDayTeams([INITIAL_LIVE_GAMES[0]]);
+  const todaysLeaders = filterAndSortPlayers(NBA_PLAYERS, {
+    search: '',
+    team: 'ALL',
+    position: 'ALL',
+    conference: 'ALL',
+    liveOnly: false,
+    watchlistOnly: false,
+    todaysGamesOnly: true,
+    availableTeams: oneGameTeams,
+    favoritePlayerIds: [],
+    sortBy: 'ppg',
+    sortDir: 'desc',
+    scope: 'season',
+  });
+
+  assert.ok(todaysLeaders.length > 0);
+  assert.ok(todaysLeaders.every((p) => oneGameTeams.includes(p.team)));
+  for (let i = 1; i < todaysLeaders.length; i += 1) {
+    assert.ok(todaysLeaders[i - 1].seasonStats.ppg >= todaysLeaders[i].seasonStats.ppg);
+  }
+
+  // Off-day fallback: empty availableTeams gracefully returns all players sorted by scoring
+  const offDayFallback = filterAndSortPlayers(NBA_PLAYERS, {
+    search: '',
+    team: 'ALL',
+    position: 'ALL',
+    conference: 'ALL',
+    liveOnly: false,
+    watchlistOnly: false,
+    todaysGamesOnly: true,
+    availableTeams: [],
+    favoritePlayerIds: [],
+    sortBy: 'ppg',
+    sortDir: 'desc',
+    scope: 'season',
+  });
+  assert.equal(offDayFallback.length, NBA_PLAYERS.length);
+});

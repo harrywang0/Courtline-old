@@ -1,0 +1,361 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global hardened primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTheme(val) {
+      return val is string && (val == 'dark' || val == 'light');
+    }
+
+    function isValidStatScope(val) {
+      return val is string && (val == 'season' || val == 'career' || val == 'last20' || val == 'last10' || val == 'live');
+    }
+
+    function isValidEventType(val) {
+      return val is string && (
+        val == 'close_game' ||
+        val == 'overtime' ||
+        val == 'triple_double' ||
+        val == 'forty_point' ||
+        val == 'milestone' ||
+        val == 'game_final'
+      );
+    }
+
+    function isValidFavoritePlayerList(listVal) {
+      return listVal is list &&
+        listVal.size() <= 30 &&
+        (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() >= 1 && listVal[0].size() <= 64));
+    }
+
+    function isValidComparisonPlayerList(listVal) {
+      return listVal is list &&
+        listVal.size() >= 2 &&
+        listVal.size() <= 4 &&
+        listVal[0] is string && listVal[0].size() >= 1 && listVal[0].size() <= 64 &&
+        listVal[1] is string && listVal[1].size() >= 1 && listVal[1].size() <= 64 &&
+        (listVal.size() < 3 || (listVal[2] is string && listVal[2].size() >= 1 && listVal[2].size() <= 64)) &&
+        (listVal.size() < 4 || (listVal[3] is string && listVal[3].size() >= 1 && listVal[3].size() <= 64));
+    }
+
+    // Validation Blueprint: UserPreferences
+    function isValidUserPreferences(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'theme',
+          'defaultStatScope',
+          'favoriteTeam',
+          'favoritePlayerIds',
+          'notifyCloseGames',
+          'notifyOvertime',
+          'notifyTripleDoubles',
+          'notifyFortyPointGames',
+          'notifyCareerMilestones',
+          'notifyWatchlistOnly',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'theme',
+          'defaultStatScope',
+          'favoriteTeam',
+          'favoritePlayerIds',
+          'notifyCloseGames',
+          'notifyOvertime',
+          'notifyTripleDoubles',
+          'notifyFortyPointGames',
+          'notifyCareerMilestones',
+          'notifyWatchlistOnly',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 80 &&
+        isValidTheme(data.theme) &&
+        isValidStatScope(data.defaultStatScope) &&
+        data.favoriteTeam is string &&
+        data.favoriteTeam.size() <= 5 &&
+        data.favoriteTeam.matches('^[A-Z]{0,5}$') &&
+        isValidFavoritePlayerList(data.favoritePlayerIds) &&
+        data.notifyCloseGames is bool &&
+        data.notifyOvertime is bool &&
+        data.notifyTripleDoubles is bool &&
+        data.notifyFortyPointGames is bool &&
+        data.notifyCareerMilestones is bool &&
+        data.notifyWatchlistOnly is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: SavedComparison
+    function isValidSavedComparison(data, userId, comparisonId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'name',
+          'playerIds',
+          'statScope',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'name',
+          'playerIds',
+          'statScope',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == comparisonId &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 80 &&
+        isValidComparisonPlayerList(data.playerIds) &&
+        isValidStatScope(data.statScope) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: SavedAlert
+    function isValidSavedAlert(data, userId, alertId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'playerId',
+          'playerName',
+          'eventType',
+          'title',
+          'detail',
+          'read',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'playerId',
+          'playerName',
+          'eventType',
+          'title',
+          'detail',
+          'read',
+          'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == alertId &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.playerId is string &&
+        data.playerId.size() >= 1 &&
+        data.playerId.size() <= 64 &&
+        data.playerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.playerName is string &&
+        data.playerName.size() >= 1 &&
+        data.playerName.size() <= 80 &&
+        isValidEventType(data.eventType) &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 120 &&
+        data.detail is string &&
+        data.detail.size() >= 1 &&
+        data.detail.size() <= 240 &&
+        data.read is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function parentUserExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    // Collection 1: /users/{userId}
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerified() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserPreferences(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerified() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserPreferences(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Action: Update display theme or default stat scope
+          incoming().diff(existing()).affectedKeys().hasOnly(['theme', 'defaultStatScope', 'updatedAt']) ||
+          // Action: Update theme only
+          incoming().diff(existing()).affectedKeys().hasOnly(['theme', 'updatedAt']) ||
+          // Action: Update watchlist or favorite team
+          incoming().diff(existing()).affectedKeys().hasOnly(['favoritePlayerIds', 'favoriteTeam', 'updatedAt']) ||
+          // Action: Update watchlist only
+          incoming().diff(existing()).affectedKeys().hasOnly(['favoritePlayerIds', 'updatedAt']) ||
+          // Action: Update notification preferences
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'notifyCloseGames',
+            'notifyOvertime',
+            'notifyTripleDoubles',
+            'notifyFortyPointGames',
+            'notifyCareerMilestones',
+            'notifyWatchlistOnly',
+            'updatedAt'
+          ]) ||
+          // Action: Full preferences sync
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName',
+            'theme',
+            'defaultStatScope',
+            'favoriteTeam',
+            'favoritePlayerIds',
+            'notifyCloseGames',
+            'notifyOvertime',
+            'notifyTripleDoubles',
+            'notifyFortyPointGames',
+            'notifyCareerMilestones',
+            'notifyWatchlistOnly',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerified() && isOwner(userId) && isValidId(userId);
+
+      // Collection 2: /users/{userId}/comparisons/{comparisonId}
+      match /comparisons/{comparisonId} {
+        allow get: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(comparisonId) &&
+          parentUserExists(userId) &&
+          existing().ownerId == request.auth.uid;
+
+        allow list: if isOwner(userId) &&
+          isValidId(userId) &&
+          parentUserExists(userId) &&
+          resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerified() &&
+          isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(comparisonId) &&
+          isValidSavedComparison(incoming(), userId, comparisonId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          parentUserExists(userId);
+
+        allow update: if isVerified() &&
+          isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(comparisonId) &&
+          isValidSavedComparison(incoming(), userId, comparisonId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          parentUserExists(userId) &&
+          (
+            // Action: Rename or update comparison players/scope
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'playerIds', 'statScope', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['playerIds', 'statScope', 'updatedAt'])
+          );
+
+        allow delete: if isVerified() &&
+          isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(comparisonId) &&
+          parentUserExists(userId) &&
+          existing().ownerId == request.auth.uid;
+      }
+
+      // Collection 3: /users/{userId}/alertHistory/{alertId}
+      match /alertHistory/{alertId} {
+        allow get: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(alertId) &&
+          parentUserExists(userId) &&
+          existing().ownerId == request.auth.uid;
+
+        allow list: if isOwner(userId) &&
+          isValidId(userId) &&
+          parentUserExists(userId) &&
+          resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerified() &&
+          isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(alertId) &&
+          isValidSavedAlert(incoming(), userId, alertId) &&
+          incoming().createdAt == request.time &&
+          parentUserExists(userId);
+
+        allow update: if isVerified() &&
+          isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(alertId) &&
+          isValidSavedAlert(incoming(), userId, alertId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().playerId == existing().playerId &&
+          incoming().playerName == existing().playerName &&
+          incoming().eventType == existing().eventType &&
+          incoming().title == existing().title &&
+          incoming().detail == existing().detail &&
+          incoming().createdAt == existing().createdAt &&
+          parentUserExists(userId) &&
+          // Action: Mark alert as read/unread
+          incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+
+        allow delete: if isVerified() &&
+          isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(alertId) &&
+          parentUserExists(userId) &&
+          existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}

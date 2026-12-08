@@ -1,0 +1,1018 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { Activity, Bell, GitCompare, Moon, Sun, Users, X } from 'lucide-react';
+import { INITIAL_ALERTS, INITIAL_LIVE_GAMES, NBA_PLAYERS } from './data/nbaPlayers';
+import { auth, googleProvider } from './firebase/firebase';
+import {
+  deleteCloudComparison,
+  loadCloudComparisons,
+  loadCloudUserPreferences,
+  loadLocalAlerts,
+  loadLocalComparisons,
+  loadLocalPreferences,
+  saveCloudComparison,
+  saveLocalAlerts,
+  saveLocalComparisons,
+  saveLocalPreferences,
+  syncCloudUserPreferences,
+} from './firebase/preferencesService';
+import type {
+  GameBoxScorePlayer,
+  GameLogEntry,
+  LiveGame,
+  MilestoneAlert,
+  NBAPlayer,
+  NextTeamMatchup,
+  SavedComparisonPreset,
+  SeasonStatLine,
+  StatScope,
+  UserPreferencesState,
+} from './types/nba';
+import {
+  advanceLiveSimulationTick,
+  findDefaultMatchupCounterpart,
+  findMatchupFromScoreboard,
+  sanitizeComparisonName,
+  sanitizeFavoritePlayerIds,
+  sanitizeId,
+  shouldTriggerNotification,
+} from './utils/nbaAnalytics';
+import {
+  getNotificationPermission,
+  requestNotificationPermission,
+  sendBrowserNotification,
+  type PushPermissionState,
+} from './utils/notifications';
+import { AlertsAndPreferences } from './components/AlertsAndPreferences';
+import { LiveGameCenter } from './components/LiveGameCenter';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PlayerCompareStudio } from './components/PlayerCompareStudio';
+import { PlayerDetailModal } from './components/PlayerDetailModal';
+import { PlayerDirectory } from './components/PlayerDirectory';
+
+type ActiveTab = 'live' | 'players' | 'compare' | 'alerts';
+
+interface EspnPlayerDetailResponse {
+  source?: string;
+  history?: SeasonStatLine[];
+  careerStats?: SeasonStatLine | null;
+  careerPointsTotal?: number;
+  last20?: GameLogEntry[];
+  last10?: GameLogEntry[];
+  seasonHighPts?: number;
+}
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<ActiveTab>('live');
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [syncStatus, setSyncStatus] = useState('Local mode · Sign in for cloud backup');
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [preferences, setPreferences] = useState<UserPreferencesState>(() => loadLocalPreferences());
+  const [savedComparisons, setSavedComparisons] = useState<SavedComparisonPreset[]>(() =>
+    loadLocalComparisons()
+  );
+  const [alerts, setAlerts] = useState<MilestoneAlert[]>(() => loadLocalAlerts(INITIAL_ALERTS));
+
+  const [games, setGames] = useState<LiveGame[]>(INITIAL_LIVE_GAMES);
+  const [players, setPlayers] = useState<NBAPlayer[]>(NBA_PLAYERS);
+  const [seasonLabel, setSeasonLabel] = useState<string>('2026-27');
+  const [rosterSource, setRosterSource] = useState<'espn' | 'cached'>('cached');
+  const [isLoadingRoster, setIsLoadingRoster] = useState(false);
+  const [loadingDetailIds, setLoadingDetailIds] = useState<Record<string, boolean>>({});
+  const [isLiveRunning, setIsLiveRunning] = useState(true);
+  const [isSyncingEspn, setIsSyncingEspn] = useState(false);
+  const [espnSourceActive, setEspnSourceActive] = useState(false);
+
+  const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
+  const [lastSelectedPlayerId, setLastSelectedPlayerId] = useState<string>(
+    NBA_PLAYERS[0]?.id ?? 'nikola-jokic'
+  );
+  const [hasUserSelectedPlayer, setHasUserSelectedPlayer] = useState(false);
+  const [hasCustomComparison, setHasCustomComparison] = useState(false);
+  const [teamMatchups, setTeamMatchups] = useState<Record<string, NextTeamMatchup | null>>({});
+  const [loadingMatchupTeam, setLoadingMatchupTeam] = useState<string | null>(null);
+  const [comparedPlayerIds, setComparedPlayerIds] = useState<string[]>([
+    'nikola-jokic',
+    'chet-holmgren',
+  ]);
+  const [pushPermission, setPushPermission] = useState<PushPermissionState>(() =>
+    getNotificationPermission()
+  );
+  const [toastAlert, setToastAlert] = useState<MilestoneAlert | null>(null);
+
+  const tickRef = useRef(0);
+  const syncTimerRef = useRef<number | null>(null);
+  const detailRequestsRef = useRef<Set<string>>(new Set());
+  const matchupRequestsRef = useRef<Set<string>>(new Set());
+  const playersRef = useRef(players);
+  playersRef.current = players;
+  const prefsRef = useRef(preferences);
+  prefsRef.current = preferences;
+
+  const isDark = preferences.theme === 'dark';
+
+  // Apply Tailwind v4 `.dark` class cleanly to <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (isDark) {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', isDark ? '#0B0F14' : '#F8FAFC');
+    }
+  }, [isDark]);
+
+  // Persist local copies
+  useEffect(() => {
+    saveLocalPreferences(preferences);
+  }, [preferences]);
+
+  useEffect(() => {
+    saveLocalComparisons(savedComparisons);
+  }, [savedComparisons]);
+
+  useEffect(() => {
+    saveLocalAlerts(alerts);
+  }, [alerts]);
+
+  // Debounced cloud sync when signed in
+  const scheduleCloudSync = useCallback((currentUser: User | null, nextPrefs: UserPreferencesState) => {
+    if (!currentUser) return;
+    if (syncTimerRef.current) {
+      window.clearTimeout(syncTimerRef.current);
+    }
+    setSyncStatus('Saving to cloud...');
+    syncTimerRef.current = window.setTimeout(() => {
+      syncCloudUserPreferences(currentUser, nextPrefs)
+        .then(() => setSyncStatus('Synced to Firebase Cloud'))
+        .catch(() => setSyncStatus('Saved locally · Cloud sync pending'));
+    }, 1000);
+  }, []);
+
+  // Firebase Auth listener
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+      setUser(nextUser);
+      setAuthLoading(false);
+      if (!nextUser) {
+        setSyncStatus('Local mode · Sign in for cloud backup');
+        return;
+      }
+
+      setSyncStatus('Loading cloud preferences...');
+      try {
+        const cloudPrefs = await loadCloudUserPreferences(nextUser);
+        if (cloudPrefs) {
+          setPreferences(cloudPrefs);
+        } else {
+          await syncCloudUserPreferences(nextUser, prefsRef.current);
+        }
+        const cloudComps = await loadCloudComparisons(nextUser);
+        if (cloudComps.length > 0) {
+          setSavedComparisons(cloudComps);
+        }
+        setSyncStatus('Synced to Firebase Cloud');
+      } catch {
+        setSyncStatus('Signed in · Using local cache');
+      }
+    });
+    return () => {
+      unsubscribe();
+      if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+    };
+  }, []);
+
+  // Fetch ALL active NBA players from live ESPN backend proxy
+  const fetchLivePlayers = useCallback(async () => {
+    setIsLoadingRoster(true);
+    try {
+      const res = await fetch('/api/nba/players');
+      if (!res.ok) throw new Error('Players fetch failed');
+      const data = (await res.json()) as {
+        source?: 'espn' | 'fallback';
+        season?: string;
+        players?: NBAPlayer[];
+      };
+      if (data.source === 'espn' && Array.isArray(data.players) && data.players.length > 0) {
+        setRosterSource('espn');
+        if (data.season) setSeasonLabel(data.season);
+        setPlayers((prev) => {
+          const prevDetailsMap = new Map<string, NBAPlayer>();
+          for (const p of prev) {
+            if (p.detailsLoaded) prevDetailsMap.set(p.id, p);
+          }
+          return data.players!.map((incoming) => {
+            const loaded = prevDetailsMap.get(incoming.id);
+            if (!loaded) return incoming;
+            return {
+              ...incoming,
+              detailsLoaded: true,
+              history: loaded.history,
+              careerStats: loaded.careerStats,
+              careerPointsTotal: loaded.careerPointsTotal,
+              careerHighPts: loaded.careerHighPts,
+              last20: loaded.last20,
+              last10: loaded.last10,
+            };
+          });
+        });
+        // If user hasn't picked a specific player yet, default lastSelectedPlayerId to the #1 ESPN player
+        setHasUserSelectedPlayer((alreadyPicked) => {
+          if (!alreadyPicked && data.players![0]?.id) {
+            setLastSelectedPlayerId(data.players![0].id);
+          }
+          return alreadyPicked;
+        });
+      }
+    } catch {
+      // Fallback cached roster remains seamlessly active
+    } finally {
+      setIsLoadingRoster(false);
+    }
+  }, []);
+
+  // Hydrate an individual player's real ESPN multi-season history & game log on demand
+  const loadPlayerDetails = useCallback(async (playerId: string) => {
+    const target = playersRef.current.find((p) => p.id === playerId);
+    if (!target || !target.espnId || target.detailsLoaded) return;
+    if (detailRequestsRef.current.has(target.espnId)) return;
+
+    const espnId = target.espnId;
+    detailRequestsRef.current.add(espnId);
+    setLoadingDetailIds((prev) => ({ ...prev, [playerId]: true }));
+
+    try {
+      const res = await fetch(`/api/nba/player/${encodeURIComponent(espnId)}`);
+      if (!res.ok) throw new Error('Player detail fetch failed');
+      const data = (await res.json()) as EspnPlayerDetailResponse;
+
+      setPlayers((prev) =>
+        prev.map((p) => {
+          if (p.id !== playerId && p.espnId !== espnId) return p;
+          const nextHistory =
+            data.history && data.history.length > 0 ? data.history : p.history;
+          const nextCareer = data.careerStats ?? p.careerStats;
+          const nextLast20 =
+            data.last20 && data.last20.length > 0
+              ? data.last20
+              : data.last10 && data.last10.length > 0
+                ? data.last10
+                : p.last20 ?? p.last10;
+          const nextLast10 =
+            data.last10 && data.last10.length > 0
+              ? data.last10
+              : nextLast20.slice(-10);
+          const nextCareerPts =
+            data.careerPointsTotal && data.careerPointsTotal > 0
+              ? data.careerPointsTotal
+              : p.careerPointsTotal;
+          const nextHigh = Math.max(p.careerHighPts, data.seasonHighPts ?? 0);
+
+          return {
+            ...p,
+            detailsLoaded: true,
+            history: nextHistory,
+            careerStats: nextCareer,
+            careerPointsTotal: nextCareerPts,
+            careerHighPts: nextHigh,
+            last20: nextLast20,
+            last10: nextLast10,
+          };
+        })
+      );
+    } catch {
+      // Retain existing summary data on network hiccup
+    } finally {
+      detailRequestsRef.current.delete(espnId);
+      setLoadingDetailIds((prev) => {
+        const copy = { ...prev };
+        delete copy[playerId];
+        return copy;
+      });
+    }
+  }, []);
+
+  // Fetch live NBA scoreboard from Express ESPN proxy
+  const fetchLiveScoreboard = useCallback(async () => {
+    setIsSyncingEspn(true);
+    try {
+      const res = await fetch('/api/nba/scoreboard');
+      if (!res.ok) throw new Error('Scoreboard fetch failed');
+      const data = (await res.json()) as { source?: string; games?: LiveGame[] };
+      if (data.source === 'espn' && Array.isArray(data.games) && data.games.length > 0) {
+        setEspnSourceActive(true);
+        const statusOrder: Record<LiveGame['status'], number> = {
+          live: 0,
+          final: 1,
+          scheduled: 2,
+        };
+        const sortedEspn = [...data.games].sort(
+          (a, b) => statusOrder[a.status] - statusOrder[b.status]
+        );
+        setGames(sortedEspn);
+      }
+    } catch {
+      // Fallback scoreboard remains active
+    } finally {
+      setIsSyncingEspn(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchLiveScoreboard();
+    void fetchLivePlayers();
+  }, [fetchLiveScoreboard, fetchLivePlayers]);
+
+  // Auto-poll live ESPN scoreboard every 30s when live sync is running
+  useEffect(() => {
+    if (!isLiveRunning || !espnSourceActive) return;
+    const interval = window.setInterval(() => {
+      void fetchLiveScoreboard();
+    }, 30_000);
+    return () => window.clearInterval(interval);
+  }, [isLiveRunning, espnSourceActive, fetchLiveScoreboard]);
+
+  // Hydrate player details whenever a player detail modal opens
+  useEffect(() => {
+    if (selectedPlayerId) {
+      void loadPlayerDetails(selectedPlayerId);
+    }
+  }, [selectedPlayerId, rosterSource, loadPlayerDetails]);
+
+  // Hydrate compared players' multi-season history when visiting Compare tab
+  useEffect(() => {
+    if (activeTab === 'compare' && rosterSource === 'espn') {
+      for (const pid of comparedPlayerIds) {
+        void loadPlayerDetails(pid);
+      }
+    }
+  }, [activeTab, comparedPlayerIds, rosterSource, loadPlayerDetails]);
+
+  // Resolve the active focus player (always the last player selected)
+  const focusPlayer = useMemo(
+    () => players.find((p) => p.id === lastSelectedPlayerId) ?? players[0] ?? null,
+    [players, lastSelectedPlayerId]
+  );
+
+  // Determine focus player's current live or next upcoming matchup (scoreboard first, then ESPN team schedule)
+  const focusMatchup = useMemo<NextTeamMatchup | null>(() => {
+    if (!focusPlayer) return null;
+    const fromBoard = findMatchupFromScoreboard(focusPlayer.team, games);
+    if (fromBoard) return fromBoard;
+    return teamMatchups[focusPlayer.team] ?? null;
+  }, [focusPlayer, games, teamMatchups]);
+
+  // Fetch ESPN team next-game schedule when focus player's team has no live/scheduled game on today's scoreboard
+  useEffect(() => {
+    if (!focusPlayer) return;
+    const team = focusPlayer.team;
+    const fromBoard = findMatchupFromScoreboard(team, games);
+    if (fromBoard) return;
+    if (Object.prototype.hasOwnProperty.call(teamMatchups, team)) return;
+    if (matchupRequestsRef.current.has(team)) return;
+
+    matchupRequestsRef.current.add(team);
+    setLoadingMatchupTeam(team);
+    fetch(`/api/nba/team/${encodeURIComponent(team)}/next-game`)
+      .then((res) => (res.ok ? res.json() : { matchup: null }))
+      .then((data: { matchup?: NextTeamMatchup | null }) => {
+        setTeamMatchups((prev) => ({ ...prev, [team]: data.matchup ?? null }));
+      })
+      .catch(() => {
+        setTeamMatchups((prev) => ({ ...prev, [team]: null }));
+      })
+      .finally(() => {
+        matchupRequestsRef.current.delete(team);
+        setLoadingMatchupTeam((curr) => (curr === team ? null : curr));
+      });
+  }, [focusPlayer, games, teamMatchups]);
+
+  // Compute the default same-position counterpart on the current/next matchup opponent team
+  const defaultCounterpart = useMemo<NBAPlayer | null>(() => {
+    if (!focusPlayer) return null;
+    if (focusMatchup) {
+      const oppMatch = findDefaultMatchupCounterpart(
+        focusPlayer,
+        focusMatchup.opponent,
+        players
+      );
+      if (oppMatch) return oppMatch;
+    }
+    // Fallback if schedule unavailable: highest-scoring player at the exact same position on another team
+    return (
+      players
+        .filter((p) => p.id !== focusPlayer.id && p.team !== focusPlayer.team && p.position === focusPlayer.position)
+        .sort((a, b) => b.seasonStats.ppg - a.seasonStats.ppg)[0] ??
+      players.find((p) => p.id !== focusPlayer.id) ??
+      null
+    );
+  }, [focusPlayer, focusMatchup, players]);
+
+  // Keep Compare tab synced to [lastSelectedPlayer, samePositionMatchupCounterpart] unless user customized
+  useEffect(() => {
+    if (hasCustomComparison || !focusPlayer) return;
+    const nextIds = defaultCounterpart
+      ? [focusPlayer.id, defaultCounterpart.id]
+      : [focusPlayer.id];
+    setComparedPlayerIds((prev) => {
+      if (prev.length === nextIds.length && prev.every((id, i) => id === nextIds[i])) {
+        return prev;
+      }
+      return nextIds;
+    });
+  }, [hasCustomComparison, focusPlayer, defaultCounterpart]);
+
+  const dispatchMilestoneAlert = useCallback((alert: MilestoneAlert) => {
+    setAlerts((prev) => [alert, ...prev.filter((a) => a.id !== alert.id)].slice(0, 40));
+    setToastAlert(alert);
+    void sendBrowserNotification(alert.title, alert.detail);
+  }, []);
+
+  // Auto-dismiss live push toast
+  useEffect(() => {
+    if (!toastAlert) return;
+    const t = window.setTimeout(() => setToastAlert(null), 5500);
+    return () => window.clearTimeout(t);
+  }, [toastAlert]);
+
+  // Fallback simulation ticks ONLY if ESPN live source is unavailable (offline/fallback mode)
+  useEffect(() => {
+    if (!isLiveRunning || espnSourceActive) return;
+    const interval = window.setInterval(() => {
+      tickRef.current += 1;
+      const tick = tickRef.current;
+      let triggeredAlerts: MilestoneAlert[] = [];
+
+      setGames((prevGames) => {
+        let nextGamesOut = prevGames;
+        setPlayers((prevPlayers) => {
+          const step = advanceLiveSimulationTick(prevGames, prevPlayers, tick);
+          nextGamesOut = step.games;
+          triggeredAlerts = step.newAlerts;
+          return step.players;
+        });
+        return nextGamesOut;
+      });
+
+      if (triggeredAlerts.length > 0) {
+        const currentPrefs = prefsRef.current;
+        for (const ev of triggeredAlerts) {
+          if (
+            shouldTriggerNotification(
+              ev.eventType,
+              ev.playerId,
+              currentPrefs,
+              currentPrefs.favoritePlayerIds
+            )
+          ) {
+            dispatchMilestoneAlert(ev);
+          }
+        }
+      }
+    }, 9000);
+
+    return () => window.clearInterval(interval);
+  }, [isLiveRunning, espnSourceActive, dispatchMilestoneAlert]);
+
+  const handleSelectPlayerModal = useCallback((playerId: string) => {
+    setSelectedPlayerId(playerId);
+    setLastSelectedPlayerId(playerId);
+    setHasUserSelectedPlayer(true);
+    setHasCustomComparison(false);
+  }, []);
+
+  const handleOpenBoxScorePlayer = useCallback(
+    (boxPlayer: GameBoxScorePlayer) => {
+      const existing = playersRef.current.find(
+        (p) => p.espnId === boxPlayer.espnId || p.id === boxPlayer.playerId
+      );
+      if (existing) {
+        handleSelectPlayerModal(existing.id);
+        return;
+      }
+      // If a brand-new call-up/two-way player isn't in byathlete yet, add a lightweight entry and hydrate via ESPN
+      const synthetic: NBAPlayer = {
+        id: boxPlayer.playerId,
+        espnId: boxPlayer.espnId,
+        headshotUrl: boxPlayer.headshotUrl,
+        dataSource: 'espn',
+        detailsLoaded: false,
+        name: boxPlayer.name,
+        jersey: boxPlayer.jersey,
+        position: 'SF',
+        team: boxPlayer.team,
+        conference: 'West',
+        height: '6-6',
+        weight: 215,
+        age: 24,
+        draftYear: 2024,
+        experience: 2,
+        careerHighPts: Math.max(boxPlayer.pts, 10),
+        careerPointsTotal: boxPlayer.pts,
+        seasonStats: {
+          season: seasonLabel,
+          team: boxPlayer.team,
+          gp: 1,
+          mpg: boxPlayer.min,
+          ppg: boxPlayer.pts,
+          rpg: boxPlayer.reb,
+          apg: boxPlayer.ast,
+          spg: boxPlayer.stl,
+          bpg: boxPlayer.blk,
+          tov: boxPlayer.tov,
+          fgPct: 45,
+          threePct: 35,
+          ftPct: 78,
+          tsPct: 55,
+          per: 15,
+          usgPct: 18,
+          plusMinus: boxPlayer.plusMinus,
+        },
+        careerStats: {
+          season: 'Career',
+          team: boxPlayer.team,
+          gp: 1,
+          mpg: boxPlayer.min,
+          ppg: boxPlayer.pts,
+          rpg: boxPlayer.reb,
+          apg: boxPlayer.ast,
+          spg: boxPlayer.stl,
+          bpg: boxPlayer.blk,
+          tov: boxPlayer.tov,
+          fgPct: 45,
+          threePct: 35,
+          ftPct: 78,
+          tsPct: 55,
+          per: 15,
+          usgPct: 18,
+          plusMinus: boxPlayer.plusMinus,
+        },
+        history: [],
+        last10: [],
+        last20: [],
+      };
+      setPlayers((prev) => [...prev, synthetic]);
+      handleSelectPlayerModal(synthetic.id);
+    },
+    [seasonLabel, handleSelectPlayerModal]
+  );
+
+  const handleUpdatePreferences = useCallback(
+    (patch: Partial<UserPreferencesState>) => {
+      setPreferences((prev) => {
+        const next: UserPreferencesState = {
+          ...prev,
+          ...patch,
+          favoritePlayerIds: sanitizeFavoritePlayerIds(
+            patch.favoritePlayerIds ?? prev.favoritePlayerIds
+          ),
+        };
+        scheduleCloudSync(user, next);
+        return next;
+      });
+    },
+    [user, scheduleCloudSync]
+  );
+
+  const handleToggleFavorite = useCallback(
+    (playerId: string) => {
+      setPreferences((prev) => {
+        const exists = prev.favoritePlayerIds.includes(playerId);
+        const nextIds = exists
+          ? prev.favoritePlayerIds.filter((id) => id !== playerId)
+          : sanitizeFavoritePlayerIds([...prev.favoritePlayerIds, playerId]);
+        const next = { ...prev, favoritePlayerIds: nextIds };
+        scheduleCloudSync(user, next);
+        return next;
+      });
+    },
+    [user, scheduleCloudSync]
+  );
+
+  const handleAddToCompare = useCallback((playerId: string) => {
+    setLastSelectedPlayerId(playerId);
+    setHasUserSelectedPlayer(true);
+    setHasCustomComparison(false);
+    setActiveTab('compare');
+  }, []);
+
+  const handleComparePlayers = useCallback((ids: string[]) => {
+    if (ids.length >= 2) {
+      setLastSelectedPlayerId(ids[0]);
+      setHasUserSelectedPlayer(true);
+      setHasCustomComparison(true);
+      setComparedPlayerIds(ids.slice(0, 4));
+      setActiveTab('compare');
+    }
+  }, []);
+
+  const handleManualCompareChange = useCallback((ids: string[]) => {
+    setHasCustomComparison(true);
+    setComparedPlayerIds(ids);
+  }, []);
+
+  const handleSelectCompareFocusPlayer = useCallback((playerId: string) => {
+    setLastSelectedPlayerId(playerId);
+    setHasUserSelectedPlayer(true);
+    setHasCustomComparison(false);
+  }, []);
+
+  const handleResetToMatchupDefault = useCallback(() => {
+    setHasCustomComparison(false);
+  }, []);
+
+  const handleSaveComparison = useCallback(
+    (name: string, playerIds: string[], statScope: StatScope) => {
+      const preset: SavedComparisonPreset = {
+        id: sanitizeId(`${name.toLowerCase().replace(/\s+/g, '-')}-${Date.now().toString(36)}`),
+        name: sanitizeComparisonName(name),
+        playerIds: playerIds.slice(0, 4),
+        statScope,
+        updatedAt: 'Just now',
+      };
+      setSavedComparisons((prev) => [preset, ...prev].slice(0, 20));
+      if (user) {
+        void saveCloudComparison(user, preset).catch(() => {
+          // Handled via local fallback
+        });
+      }
+    },
+    [user]
+  );
+
+  const handleDeleteComparison = useCallback(
+    (id: string) => {
+      setSavedComparisons((prev) => prev.filter((c) => c.id !== id));
+      if (user) {
+        void deleteCloudComparison(user, id).catch(() => {
+          // Handled via local fallback
+        });
+      }
+    },
+    [user]
+  );
+
+  const handleSignIn = async () => {
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to complete sign-in.';
+      if (!msg.includes('popup-closed-by-user')) {
+        setAuthError('Sign-in popup was blocked or cancelled. Please allow popups and retry.');
+      }
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOut(auth);
+  };
+
+  const handleRequestPush = async () => {
+    const res = await requestNotificationPermission();
+    setPushPermission(res);
+  };
+
+  const handleSendTestAlert = () => {
+    const topPlayer = players[0];
+    const testAlert: MilestoneAlert = {
+      id: `test-alert-${Date.now()}`,
+      playerId: topPlayer?.id ?? 'nikola-jokic',
+      playerName: topPlayer?.name ?? 'Nikola Jokic',
+      team: topPlayer?.team ?? 'DEN',
+      eventType: 'triple_double',
+      title: `Milestone Alert — ${topPlayer?.name ?? 'Nikola Jokic'} Scoring Watch`,
+      detail: `${topPlayer?.seasonStats.ppg.toFixed(1) ?? '30.0'} PPG · ${topPlayer?.seasonStats.rpg.toFixed(1) ?? '10.0'} RPG · ${topPlayer?.seasonStats.apg.toFixed(1) ?? '8.0'} APG (${seasonLabel} ESPN Live Feed).`,
+      createdAt: 'Just now',
+      read: false,
+    };
+    dispatchMilestoneAlert(testAlert);
+  };
+
+  const selectedPlayer = useMemo(
+    () => players.find((p) => p.id === selectedPlayerId) ?? null,
+    [players, selectedPlayerId]
+  );
+
+  const unreadAlertsCount = useMemo(
+    () => alerts.filter((a) => !a.read).length,
+    [alerts]
+  );
+
+  const isAnyComparedLoading = useMemo(
+    () => comparedPlayerIds.some((id) => Boolean(loadingDetailIds[id])),
+    [comparedPlayerIds, loadingDetailIds]
+  );
+
+  const navItems: { id: ActiveTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+    { id: 'live', label: 'Live', icon: Activity },
+    { id: 'players', label: 'Players', icon: Users },
+    { id: 'compare', label: 'Compare', icon: GitCompare },
+    { id: 'alerts', label: 'Alerts', icon: Bell },
+  ];
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#F8FAFC] dark:bg-[#0B0F14] text-[#0F172A] dark:text-[#F1F5F9]">
+      {/* Top Bar — Strict 3-Zone Contract on Desktop, Compact 52px on Mobile */}
+      <header className="sticky top-0 z-30 h-[52px] md:h-16 border-b border-slate-200 dark:border-white/10 bg-white/95 dark:bg-[#0B0F14]/95 backdrop-blur-md">
+        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
+          {/* Zone 1: Single-element brand wordmark */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('live')}
+            className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#EA580C]"
+          >
+            Courtline
+          </button>
+
+          {/* Zone 2: 4 concise single-line text nav links (Desktop) */}
+          <nav
+            aria-label="Primary navigation"
+            className="hidden md:flex items-center gap-7 text-sm font-medium"
+          >
+            {navItems.map((item) => {
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  aria-current={active ? 'page' : undefined}
+                  className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                    active
+                      ? 'border-[#EA580C] text-slate-900 dark:text-white font-semibold'
+                      : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {item.label}
+                  {item.id === 'alerts' && unreadAlertsCount > 0 ? ` (${unreadAlertsCount})` : ''}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Zone 3: Single primary action */}
+          <div className="flex items-center shrink-0">
+            {user ? (
+              <button
+                type="button"
+                onClick={() => setActiveTab('alerts')}
+                className="min-h-[40px] px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-white/15 text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-white/5 transition-colors whitespace-nowrap shrink-0 max-w-[160px] truncate"
+              >
+                {user.displayName ?? 'Account'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleSignIn()}
+                className="min-h-[40px] px-4 py-1.5 text-xs font-semibold rounded-lg bg-[#EA580C] text-white hover:bg-[#DC4F08] transition-colors whitespace-nowrap shrink-0"
+              >
+                Sign In
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Sub-header Workspace Utility Strip (Night Game Mode Toggle + Watchlist Summary) */}
+      <div className="border-b border-slate-200/80 dark:border-white/8 bg-white/60 dark:bg-[#10161F]">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2 flex items-center justify-between gap-4 text-xs">
+          <div className="flex items-center gap-3 text-slate-600 dark:text-slate-400 min-w-0 truncate">
+            <span className="font-mono tabular-nums">
+              Watchlist: {preferences.favoritePlayerIds.length}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums truncate">
+              {rosterSource === 'espn'
+                ? `ESPN Live · ${players.length} Players (${seasonLabel})`
+                : isLoadingRoster
+                  ? 'Syncing ESPN NBA Roster...'
+                  : `${players.length} Players · Cached`}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              handleUpdatePreferences({ theme: isDark ? 'light' : 'dark' })
+            }
+            aria-label={isDark ? 'Switch to light mode' : 'Switch to night game dark mode'}
+            className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1 rounded-md border border-slate-200 dark:border-white/10 bg-white dark:bg-[#161F2C] text-slate-700 dark:text-slate-200 hover:border-[#EA580C]/50 transition-colors font-medium whitespace-nowrap shrink-0"
+          >
+            {isDark ? (
+              <>
+                <Sun className="w-3.5 h-3.5 text-[#F97316]" aria-hidden="true" />
+                Light Mode
+              </>
+            ) : (
+              <>
+                <Moon className="w-3.5 h-3.5 text-slate-700" aria-hidden="true" />
+                Night Mode
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Auth Error Feedback Banner */}
+      {authError && (
+        <div
+          role="alert"
+          className="max-w-7xl w-full mx-auto px-4 sm:px-6 pt-4"
+        >
+          <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 flex items-center justify-between gap-3 text-xs text-rose-700 dark:text-rose-300">
+            <span>{authError}</span>
+            <button
+              type="button"
+              aria-label="Dismiss auth message"
+              onClick={() => setAuthError(null)}
+              className="p-1 hover:opacity-75"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Content Viewport */}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 pb-24 md:pb-12">
+        {activeTab === 'live' && (
+          <LiveGameCenter
+            games={games}
+            players={players}
+            seasonLabel={seasonLabel}
+            isLiveRunning={isLiveRunning}
+            isSyncingEspn={isSyncingEspn}
+            espnSourceActive={espnSourceActive}
+            favoritePlayerIds={preferences.favoritePlayerIds}
+            onToggleLiveFeed={() => setIsLiveRunning((v) => !v)}
+            onRefreshScoreboard={() => {
+              void fetchLiveScoreboard();
+              void fetchLivePlayers();
+            }}
+            onSelectPlayer={(p) => handleSelectPlayerModal(p.id)}
+            onSelectBoxScorePlayer={handleOpenBoxScorePlayer}
+            onToggleFavorite={handleToggleFavorite}
+            onComparePlayers={handleComparePlayers}
+          />
+        )}
+
+        {activeTab === 'players' && (
+          <PlayerDirectory
+            players={players}
+            games={games}
+            seasonLabel={seasonLabel}
+            rosterSource={rosterSource}
+            defaultScope={preferences.defaultStatScope}
+            favoritePlayerIds={preferences.favoritePlayerIds}
+            comparedPlayerIds={comparedPlayerIds}
+            onSelectPlayer={(p) => handleSelectPlayerModal(p.id)}
+            onToggleFavorite={handleToggleFavorite}
+            onAddToCompare={handleAddToCompare}
+          />
+        )}
+
+        {activeTab === 'compare' && (
+          <PlayerCompareStudio
+            players={players}
+            seasonLabel={seasonLabel}
+            isLoadingHistory={isAnyComparedLoading}
+            selectedPlayerIds={comparedPlayerIds}
+            focusPlayer={focusPlayer}
+            focusMatchup={focusMatchup}
+            isLoadingMatchup={Boolean(focusPlayer && loadingMatchupTeam === focusPlayer.team)}
+            hasCustomComparison={hasCustomComparison}
+            savedComparisons={savedComparisons}
+            isDark={isDark}
+            isSignedIn={Boolean(user)}
+            onChangeSelectedIds={handleManualCompareChange}
+            onSelectFocusPlayer={handleSelectCompareFocusPlayer}
+            onResetToMatchupDefault={handleResetToMatchupDefault}
+            onSaveComparison={handleSaveComparison}
+            onDeleteComparison={handleDeleteComparison}
+            onSelectPlayerDetail={(p) => handleSelectPlayerModal(p.id)}
+          />
+        )}
+
+        {activeTab === 'alerts' && (
+          <AlertsAndPreferences
+            user={user}
+            authLoading={authLoading}
+            syncStatus={syncStatus}
+            preferences={preferences}
+            alerts={alerts}
+            players={players}
+            pushPermission={pushPermission}
+            onUpdatePreferences={handleUpdatePreferences}
+            onRequestPushPermission={handleRequestPush}
+            onSendTestNotification={handleSendTestAlert}
+            onMarkAlertRead={(id) =>
+              setAlerts((prev) => prev.map((a) => (a.id === id ? { ...a, read: true } : a)))
+            }
+            onMarkAllAlertsRead={() =>
+              setAlerts((prev) => prev.map((a) => ({ ...a, read: true })))
+            }
+            onRemoveWatchlistPlayer={handleToggleFavorite}
+            onSelectPlayer={(p) => handleSelectPlayerModal(p.id)}
+            onSignIn={() => void handleSignIn()}
+            onSignOut={() => void handleSignOut()}
+          />
+        )}
+      </main>
+
+      {/* Quiet Desktop Footer */}
+      <footer className="hidden md:block border-t border-slate-200 dark:border-white/8 py-6">
+        <div className="max-w-7xl mx-auto px-6 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+          <span>Courtline · NBA Player Analytics &amp; Live Night-Game Tracker</span>
+          <span>
+            {seasonLabel} Season · {players.length} Players · All 30 Franchises
+          </span>
+        </div>
+      </footer>
+
+      {/* Mobile Fixed Bottom Tab Bar (56px height; combined sticky height 108px <= 15% of 844px) */}
+      <nav
+        aria-label="Mobile navigation"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 dark:border-white/10 bg-white/95 dark:bg-[#0B0F14]/95 backdrop-blur-md pb-safe"
+      >
+        <div className="grid grid-cols-4 h-14">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                aria-current={active ? 'page' : undefined}
+                className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                  active
+                    ? 'text-[#EA580C]'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <Icon className="w-5 h-5" aria-hidden="true" />
+                <span className="text-[10px] font-semibold tracking-tight leading-none">
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Live Push Notification Toast Banner */}
+      {toastAlert && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-16 md:bottom-6 right-4 z-50 w-[calc(100vw-2rem)] max-w-sm rounded-xl border border-[#EA580C]/40 bg-white dark:bg-[#151D28] p-4 shadow-xl"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-mono font-semibold text-[#EA580C]">
+                {toastAlert.team} · Live Alert
+              </p>
+              <p className="text-sm font-semibold text-slate-900 dark:text-white mt-0.5">
+                {toastAlert.title}
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
+                {toastAlert.detail}
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="Dismiss notification"
+              onClick={() => setToastAlert(null)}
+              className="min-w-[36px] min-h-[36px] -mr-1.5 -mt-1.5 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Player Detail Modal */}
+      {selectedPlayer && (
+        <PlayerDetailModal
+          player={selectedPlayer}
+          seasonLabel={seasonLabel}
+          isLoadingDetails={Boolean(loadingDetailIds[selectedPlayer.id])}
+          isDark={isDark}
+          isFavorite={preferences.favoritePlayerIds.includes(selectedPlayer.id)}
+          isCompared={comparedPlayerIds.includes(selectedPlayer.id)}
+          onClose={() => setSelectedPlayerId(null)}
+          onToggleFavorite={handleToggleFavorite}
+          onAddToCompare={handleAddToCompare}
+        />
+      )}
+
+      <OfflineIndicator />
+    </div>
+  );
+}
