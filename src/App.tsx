@@ -30,7 +30,6 @@ import type {
 } from './types/nba';
 import {
   advanceLiveSimulationTick,
-  findDefaultMatchupCounterpart,
   findMatchupFromScoreboard,
   sanitizeComparisonName,
   sanitizeFavoritePlayerIds,
@@ -89,14 +88,9 @@ export default function App() {
   const [lastSelectedPlayerId, setLastSelectedPlayerId] = useState<string>(
     NBA_PLAYERS[0]?.id ?? 'nikola-jokic'
   );
-  const [hasUserSelectedPlayer, setHasUserSelectedPlayer] = useState(false);
-  const [hasCustomComparison, setHasCustomComparison] = useState(false);
+  const [, setHasUserSelectedPlayer] = useState(false);
   const [teamMatchups, setTeamMatchups] = useState<Record<string, NextTeamMatchup | null>>({});
   const [loadingMatchupTeam, setLoadingMatchupTeam] = useState<string | null>(null);
-  const [comparedPlayerIds, setComparedPlayerIds] = useState<string[]>([
-    'nikola-jokic',
-    'chet-holmgren',
-  ]);
   const [pushPermission, setPushPermission] = useState<PushPermissionState>(() =>
     getNotificationPermission()
   );
@@ -297,19 +291,23 @@ export default function App() {
     }
   }, []);
 
-  // Fetch live NBA scoreboard from Express ESPN proxy
+  // Fetch live NBA scoreboard for today's date from Express ESPN proxy
   const fetchLiveScoreboard = useCallback(async () => {
     setIsSyncingEspn(true);
     try {
-      const res = await fetch('/api/nba/scoreboard');
+      const now = new Date();
+      const localDateParam = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(
+        now.getDate()
+      ).padStart(2, '0')}`;
+      const res = await fetch(`/api/nba/scoreboard?date=${localDateParam}`);
       if (!res.ok) throw new Error('Scoreboard fetch failed');
       const data = (await res.json()) as { source?: string; games?: LiveGame[] };
-      if (data.source === 'espn' && Array.isArray(data.games) && data.games.length > 0) {
+      if (data.source === 'espn' && Array.isArray(data.games)) {
         setEspnSourceActive(true);
         const statusOrder: Record<LiveGame['status'], number> = {
           live: 0,
-          final: 1,
-          scheduled: 2,
+          scheduled: 1,
+          final: 2,
         };
         const sortedEspn = [...data.games].sort(
           (a, b) => statusOrder[a.status] - statusOrder[b.status]
@@ -344,20 +342,18 @@ export default function App() {
     }
   }, [selectedPlayerId, rosterSource, loadPlayerDetails]);
 
-  // Hydrate compared players' multi-season history when visiting Compare tab
-  useEffect(() => {
-    if (activeTab === 'compare' && rosterSource === 'espn') {
-      for (const pid of comparedPlayerIds) {
-        void loadPlayerDetails(pid);
-      }
-    }
-  }, [activeTab, comparedPlayerIds, rosterSource, loadPlayerDetails]);
-
   // Resolve the active focus player (always the last player selected)
   const focusPlayer = useMemo(
     () => players.find((p) => p.id === lastSelectedPlayerId) ?? players[0] ?? null,
     [players, lastSelectedPlayerId]
   );
+
+  // Hydrate focus player's multi-season history & game logs when visiting Compare tab
+  useEffect(() => {
+    if (activeTab === 'compare' && rosterSource === 'espn' && focusPlayer) {
+      void loadPlayerDetails(focusPlayer.id);
+    }
+  }, [activeTab, focusPlayer, rosterSource, loadPlayerDetails]);
 
   // Determine focus player's current live or next upcoming matchup (scoreboard first, then ESPN team schedule)
   const focusMatchup = useMemo<NextTeamMatchup | null>(() => {
@@ -391,41 +387,6 @@ export default function App() {
         setLoadingMatchupTeam((curr) => (curr === team ? null : curr));
       });
   }, [focusPlayer, games, teamMatchups]);
-
-  // Compute the default same-position counterpart on the current/next matchup opponent team
-  const defaultCounterpart = useMemo<NBAPlayer | null>(() => {
-    if (!focusPlayer) return null;
-    if (focusMatchup) {
-      const oppMatch = findDefaultMatchupCounterpart(
-        focusPlayer,
-        focusMatchup.opponent,
-        players
-      );
-      if (oppMatch) return oppMatch;
-    }
-    // Fallback if schedule unavailable: highest-scoring player at the exact same position on another team
-    return (
-      players
-        .filter((p) => p.id !== focusPlayer.id && p.team !== focusPlayer.team && p.position === focusPlayer.position)
-        .sort((a, b) => b.seasonStats.ppg - a.seasonStats.ppg)[0] ??
-      players.find((p) => p.id !== focusPlayer.id) ??
-      null
-    );
-  }, [focusPlayer, focusMatchup, players]);
-
-  // Keep Compare tab synced to [lastSelectedPlayer, samePositionMatchupCounterpart] unless user customized
-  useEffect(() => {
-    if (hasCustomComparison || !focusPlayer) return;
-    const nextIds = defaultCounterpart
-      ? [focusPlayer.id, defaultCounterpart.id]
-      : [focusPlayer.id];
-    setComparedPlayerIds((prev) => {
-      if (prev.length === nextIds.length && prev.every((id, i) => id === nextIds[i])) {
-        return prev;
-      }
-      return nextIds;
-    });
-  }, [hasCustomComparison, focusPlayer, defaultCounterpart]);
 
   const dispatchMilestoneAlert = useCallback((alert: MilestoneAlert) => {
     setAlerts((prev) => [alert, ...prev.filter((a) => a.id !== alert.id)].slice(0, 40));
@@ -483,8 +444,25 @@ export default function App() {
     setSelectedPlayerId(playerId);
     setLastSelectedPlayerId(playerId);
     setHasUserSelectedPlayer(true);
-    setHasCustomComparison(false);
+    window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
+
+  const handleNavigateTab = useCallback((tab: ActiveTab) => {
+    setSelectedPlayerId(null);
+    setActiveTab(tab);
+  }, []);
+
+  // Allow pressing Escape to return from the inline player detail screen to the previous tab
+  useEffect(() => {
+    if (!selectedPlayerId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectedPlayerId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedPlayerId]);
 
   const handleOpenBoxScorePlayer = useCallback(
     (boxPlayer: GameBoxScorePlayer) => {
@@ -597,33 +575,22 @@ export default function App() {
   const handleAddToCompare = useCallback((playerId: string) => {
     setLastSelectedPlayerId(playerId);
     setHasUserSelectedPlayer(true);
-    setHasCustomComparison(false);
+    setSelectedPlayerId(null);
     setActiveTab('compare');
   }, []);
 
   const handleComparePlayers = useCallback((ids: string[]) => {
-    if (ids.length >= 2) {
+    if (ids.length >= 1) {
       setLastSelectedPlayerId(ids[0]);
       setHasUserSelectedPlayer(true);
-      setHasCustomComparison(true);
-      setComparedPlayerIds(ids.slice(0, 4));
+      setSelectedPlayerId(null);
       setActiveTab('compare');
     }
-  }, []);
-
-  const handleManualCompareChange = useCallback((ids: string[]) => {
-    setHasCustomComparison(true);
-    setComparedPlayerIds(ids);
   }, []);
 
   const handleSelectCompareFocusPlayer = useCallback((playerId: string) => {
     setLastSelectedPlayerId(playerId);
     setHasUserSelectedPlayer(true);
-    setHasCustomComparison(false);
-  }, []);
-
-  const handleResetToMatchupDefault = useCallback(() => {
-    setHasCustomComparison(false);
   }, []);
 
   const handleSaveComparison = useCallback(
@@ -704,9 +671,10 @@ export default function App() {
     [alerts]
   );
 
-  const isAnyComparedLoading = useMemo(
-    () => comparedPlayerIds.some((id) => Boolean(loadingDetailIds[id])),
-    [comparedPlayerIds, loadingDetailIds]
+  const isFocusPlayerLoading = Boolean(focusPlayer && loadingDetailIds[focusPlayer.id]);
+  const activeCompareIds = useMemo(
+    () => (focusPlayer ? [focusPlayer.id] : []),
+    [focusPlayer]
   );
 
   const navItems: { id: ActiveTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -716,6 +684,13 @@ export default function App() {
     { id: 'alerts', label: 'Alerts', icon: Bell },
   ];
 
+  const previousScreenLabelMap: Record<ActiveTab, string> = {
+    live: 'Live Scoreboard',
+    players: 'Players',
+    compare: 'Compare',
+    alerts: 'Alerts',
+  };
+
   return (
     <div className="min-h-screen flex flex-col bg-[#F8FAFC] dark:bg-[#0B0F14] text-[#0F172A] dark:text-[#F1F5F9]">
       {/* Top Bar — Strict 3-Zone Contract on Desktop, Compact 52px on Mobile */}
@@ -724,7 +699,7 @@ export default function App() {
           {/* Zone 1: Single-element brand wordmark */}
           <button
             type="button"
-            onClick={() => setActiveTab('live')}
+            onClick={() => handleNavigateTab('live')}
             className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#EA580C]"
           >
             Courtline
@@ -736,12 +711,12 @@ export default function App() {
             className="hidden md:flex items-center gap-7 text-sm font-medium"
           >
             {navItems.map((item) => {
-              const active = activeTab === item.id;
+              const active = !selectedPlayer && activeTab === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setActiveTab(item.id)}
+                  onClick={() => handleNavigateTab(item.id)}
                   aria-current={active ? 'page' : undefined}
                   className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
                     active
@@ -761,7 +736,7 @@ export default function App() {
             {user ? (
               <button
                 type="button"
-                onClick={() => setActiveTab('alerts')}
+                onClick={() => handleNavigateTab('alerts')}
                 className="min-h-[40px] px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-white/15 text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-white/5 transition-colors whitespace-nowrap shrink-0 max-w-[160px] truncate"
               >
                 {user.displayName ?? 'Account'}
@@ -841,58 +816,73 @@ export default function App() {
 
       {/* Main Content Viewport */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 pb-24 md:pb-12">
-        {activeTab === 'live' && (
-          <LiveGameCenter
-            games={games}
-            players={players}
+        {selectedPlayer && (
+          <PlayerDetailModal
+            player={selectedPlayer}
             seasonLabel={seasonLabel}
-            isLiveRunning={isLiveRunning}
-            isSyncingEspn={isSyncingEspn}
-            espnSourceActive={espnSourceActive}
-            favoritePlayerIds={preferences.favoritePlayerIds}
-            onToggleLiveFeed={() => setIsLiveRunning((v) => !v)}
-            onRefreshScoreboard={() => {
-              void fetchLiveScoreboard();
-              void fetchLivePlayers();
-            }}
-            onSelectPlayer={(p) => handleSelectPlayerModal(p.id)}
-            onSelectBoxScorePlayer={handleOpenBoxScorePlayer}
-            onToggleFavorite={handleToggleFavorite}
-            onComparePlayers={handleComparePlayers}
-          />
-        )}
-
-        {activeTab === 'players' && (
-          <PlayerDirectory
-            players={players}
-            games={games}
-            seasonLabel={seasonLabel}
-            rosterSource={rosterSource}
-            defaultScope={preferences.defaultStatScope}
-            favoritePlayerIds={preferences.favoritePlayerIds}
-            comparedPlayerIds={comparedPlayerIds}
-            onSelectPlayer={(p) => handleSelectPlayerModal(p.id)}
+            previousScreenLabel={previousScreenLabelMap[activeTab]}
+            isLoadingDetails={Boolean(loadingDetailIds[selectedPlayer.id])}
+            isDark={isDark}
+            isFavorite={preferences.favoritePlayerIds.includes(selectedPlayer.id)}
+            isCompared={activeCompareIds.includes(selectedPlayer.id)}
+            onClose={() => setSelectedPlayerId(null)}
             onToggleFavorite={handleToggleFavorite}
             onAddToCompare={handleAddToCompare}
           />
         )}
 
-        {activeTab === 'compare' && (
+        {activeTab === 'live' && (
+          <div className={selectedPlayer ? 'hidden' : undefined}>
+            <LiveGameCenter
+              games={games}
+              players={players}
+              seasonLabel={seasonLabel}
+              isLiveRunning={isLiveRunning}
+              isSyncingEspn={isSyncingEspn}
+              espnSourceActive={espnSourceActive}
+              favoritePlayerIds={preferences.favoritePlayerIds}
+              onToggleLiveFeed={() => setIsLiveRunning((v) => !v)}
+              onRefreshScoreboard={() => {
+                void fetchLiveScoreboard();
+                void fetchLivePlayers();
+              }}
+              onSelectPlayer={(p) => handleSelectPlayerModal(p.id)}
+              onSelectBoxScorePlayer={handleOpenBoxScorePlayer}
+              onToggleFavorite={handleToggleFavorite}
+              onComparePlayers={handleComparePlayers}
+            />
+          </div>
+        )}
+
+        {activeTab === 'players' && (
+          <div className={selectedPlayer ? 'hidden' : undefined}>
+            <PlayerDirectory
+              players={players}
+              games={games}
+              seasonLabel={seasonLabel}
+              rosterSource={rosterSource}
+              defaultScope={preferences.defaultStatScope}
+              favoritePlayerIds={preferences.favoritePlayerIds}
+              comparedPlayerIds={activeCompareIds}
+              onSelectPlayer={(p) => handleSelectPlayerModal(p.id)}
+              onToggleFavorite={handleToggleFavorite}
+              onAddToCompare={handleAddToCompare}
+            />
+          </div>
+        )}
+
+        {activeTab === 'compare' && !selectedPlayer && (
           <PlayerCompareStudio
             players={players}
             seasonLabel={seasonLabel}
-            isLoadingHistory={isAnyComparedLoading}
-            selectedPlayerIds={comparedPlayerIds}
+            isLoadingHistory={isFocusPlayerLoading}
             focusPlayer={focusPlayer}
             focusMatchup={focusMatchup}
             isLoadingMatchup={Boolean(focusPlayer && loadingMatchupTeam === focusPlayer.team)}
-            hasCustomComparison={hasCustomComparison}
             savedComparisons={savedComparisons}
             isDark={isDark}
             isSignedIn={Boolean(user)}
-            onChangeSelectedIds={handleManualCompareChange}
             onSelectFocusPlayer={handleSelectCompareFocusPlayer}
-            onResetToMatchupDefault={handleResetToMatchupDefault}
             onSaveComparison={handleSaveComparison}
             onDeleteComparison={handleDeleteComparison}
             onSelectPlayerDetail={(p) => handleSelectPlayerModal(p.id)}
@@ -900,28 +890,30 @@ export default function App() {
         )}
 
         {activeTab === 'alerts' && (
-          <AlertsAndPreferences
-            user={user}
-            authLoading={authLoading}
-            syncStatus={syncStatus}
-            preferences={preferences}
-            alerts={alerts}
-            players={players}
-            pushPermission={pushPermission}
-            onUpdatePreferences={handleUpdatePreferences}
-            onRequestPushPermission={handleRequestPush}
-            onSendTestNotification={handleSendTestAlert}
-            onMarkAlertRead={(id) =>
-              setAlerts((prev) => prev.map((a) => (a.id === id ? { ...a, read: true } : a)))
-            }
-            onMarkAllAlertsRead={() =>
-              setAlerts((prev) => prev.map((a) => ({ ...a, read: true })))
-            }
-            onRemoveWatchlistPlayer={handleToggleFavorite}
-            onSelectPlayer={(p) => handleSelectPlayerModal(p.id)}
-            onSignIn={() => void handleSignIn()}
-            onSignOut={() => void handleSignOut()}
-          />
+          <div className={selectedPlayer ? 'hidden' : undefined}>
+            <AlertsAndPreferences
+              user={user}
+              authLoading={authLoading}
+              syncStatus={syncStatus}
+              preferences={preferences}
+              alerts={alerts}
+              players={players}
+              pushPermission={pushPermission}
+              onUpdatePreferences={handleUpdatePreferences}
+              onRequestPushPermission={handleRequestPush}
+              onSendTestNotification={handleSendTestAlert}
+              onMarkAlertRead={(id) =>
+                setAlerts((prev) => prev.map((a) => (a.id === id ? { ...a, read: true } : a)))
+              }
+              onMarkAllAlertsRead={() =>
+                setAlerts((prev) => prev.map((a) => ({ ...a, read: true })))
+              }
+              onRemoveWatchlistPlayer={handleToggleFavorite}
+              onSelectPlayer={(p) => handleSelectPlayerModal(p.id)}
+              onSignIn={() => void handleSignIn()}
+              onSignOut={() => void handleSignOut()}
+            />
+          </div>
         )}
       </main>
 
@@ -943,12 +935,12 @@ export default function App() {
         <div className="grid grid-cols-4 h-14">
           {navItems.map((item) => {
             const Icon = item.icon;
-            const active = activeTab === item.id;
+            const active = !selectedPlayer && activeTab === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => handleNavigateTab(item.id)}
                 aria-current={active ? 'page' : undefined}
                 className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
                   active
@@ -995,21 +987,6 @@ export default function App() {
             </button>
           </div>
         </div>
-      )}
-
-      {/* Player Detail Modal */}
-      {selectedPlayer && (
-        <PlayerDetailModal
-          player={selectedPlayer}
-          seasonLabel={seasonLabel}
-          isLoadingDetails={Boolean(loadingDetailIds[selectedPlayer.id])}
-          isDark={isDark}
-          isFavorite={preferences.favoritePlayerIds.includes(selectedPlayer.id)}
-          isCompared={comparedPlayerIds.includes(selectedPlayer.id)}
-          onClose={() => setSelectedPlayerId(null)}
-          onToggleFavorite={handleToggleFavorite}
-          onAddToCompare={handleAddToCompare}
-        />
       )}
 
       <OfflineIndicator />

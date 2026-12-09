@@ -5,11 +5,14 @@ import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import { NBA_PLAYERS } from './src/data/nbaPlayers';
 import {
+  filterScoreboardEventsForDate,
+  formatNbaEasternDateParam,
   normalizeEspnTeamCode,
   parseEspnAthleteGameLog,
   parseEspnAthleteStats,
   parseEspnByAthleteResponse,
   parseEspnGameSummary,
+  parseEspnOpponentGameLogs,
   parseEspnOpponentSplits,
   parseEspnScoreboardEvents,
   parseEspnTeamNextMatchup,
@@ -39,7 +42,7 @@ const GAME_BOXSCORE_TTL_MS = 25_000;
 const TEAM_NEXT_GAME_TTL_MS = 5 * 60_000;
 const OPPONENT_SPLIT_TTL_MS = 15 * 60_000;
 
-let scoreboardCache: CacheEntry<unknown> | null = null;
+const scoreboardCache = new Map<string, CacheEntry<unknown>>();
 let playersCache: CacheEntry<unknown> | null = null;
 const playerDetailCache = new Map<string, CacheEntry<unknown>>();
 const gameSummaryCache = new Map<string, CacheEntry<unknown>>();
@@ -65,63 +68,45 @@ async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 6000): Promise<T
   }
 }
 
-function formatEspnDateParam(date: Date): string {
-  const y = date.getUTCFullYear();
-  const m = String(date.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(date.getUTCDate()).padStart(2, '0');
-  return `${y}${m}${d}`;
-}
-
 async function startServer() {
   const app = express();
   const port = Number(process.env.PORT ?? 3000);
   const isProd = process.env.NODE_ENV === 'production';
 
-  // 1. Live NBA Scoreboard (today's slate + yesterday's verified ESPN finals if no live/final yet today)
-  app.get('/api/nba/scoreboard', async (_req, res) => {
+  // 1. Live NBA Scoreboard (today's games only — never show yesterday's games)
+  app.get('/api/nba/scoreboard', async (req, res) => {
+    const requestedDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+    const dateParam = /^\d{8}$/.test(requestedDate)
+      ? requestedDate
+      : formatNbaEasternDateParam(new Date());
+
     const now = Date.now();
-    if (scoreboardCache && now - scoreboardCache.fetchedAt < SCOREBOARD_TTL_MS) {
-      res.json(scoreboardCache.payload);
+    const cached = scoreboardCache.get(dateParam);
+    if (cached && now - cached.fetchedAt < SCOREBOARD_TTL_MS) {
+      res.json(cached.payload);
       return;
     }
 
     try {
       const todayData = await fetchJsonWithTimeout<{ events?: EspnScoreboardEvent[] }>(
-        'https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard',
+        `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${dateParam}`,
         5000
       );
-      let games = parseEspnScoreboardEvents(todayData.events ?? []);
-
-      const hasActiveOrCompleted = games.some(
-        (g) => g.status === 'live' || g.status === 'final'
-      );
-
-      if (!hasActiveOrCompleted) {
-        try {
-          const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
-          const yParam = formatEspnDateParam(yesterday);
-          const yData = await fetchJsonWithTimeout<{ events?: EspnScoreboardEvent[] }>(
-            `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${yParam}`,
-            4500
-          );
-          const yGames = parseEspnScoreboardEvents(yData.events ?? [], 'Last Night');
-          const seen = new Set(games.map((g) => g.id));
-          games = [...games, ...yGames.filter((g) => !seen.has(g.id))].slice(0, 12);
-        } catch {
-          // Proceed with today's ESPN slate only
-        }
-      }
+      const validEvents = filterScoreboardEventsForDate(todayData.events ?? [], dateParam);
+      const games = parseEspnScoreboardEvents(validEvents);
 
       const payload = {
-        source: games.length > 0 ? 'espn' : 'fallback',
+        source: 'espn' as const,
+        date: dateParam,
         fetchedAt: new Date().toISOString(),
         games,
       };
-      scoreboardCache = { fetchedAt: now, payload };
+      scoreboardCache.set(dateParam, { fetchedAt: now, payload });
       res.json(payload);
     } catch {
       res.json({
         source: 'fallback',
+        date: dateParam,
         fetchedAt: new Date().toISOString(),
         games: [],
       });
@@ -341,6 +326,53 @@ async function startServer() {
       ];
 
       const split = parseEspnOpponentSplits(allSeasons, espnId, normOpp);
+
+      // Fetch individual ESPN game logs across only the seasons needed to gather the last 6 meetings vs normOpp
+      if (split.hasHistory && split.bySeason.length > 0) {
+        const labelToYearVal = new Map<string, string>();
+        for (const opt of seasonOptions) {
+          if (opt.displayValue && opt.value) {
+            labelToYearVal.set(opt.displayValue, opt.value);
+          }
+        }
+        if (currentLabel && currentYearVal) {
+          labelToYearVal.set(currentLabel, currentYearVal);
+        }
+
+        const seasonsNewestFirst = [...split.bySeason].reverse();
+        const targetYearVals: string[] = [];
+        let neededGp = 0;
+        for (const s of seasonsNewestFirst) {
+          const yearVal = labelToYearVal.get(s.season);
+          if (!yearVal) continue;
+          targetYearVals.push(yearVal);
+          neededGp += s.gp;
+          if (neededGp >= 6) break;
+        }
+
+        const gamelogResponses = await Promise.all(
+          targetYearVals.map(async (yearVal) => {
+            const url =
+              yearVal === currentYearVal
+                ? `https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/${espnId}/gamelog`
+                : `https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/${espnId}/gamelog?season=${encodeURIComponent(yearVal)}`;
+            try {
+              return await fetchJsonWithTimeout<EspnGameLogResponse>(url, 5500);
+            } catch {
+              return null;
+            }
+          })
+        );
+
+        split.recentGames = parseEspnOpponentGameLogs(
+          gamelogResponses.filter((r): r is EspnGameLogResponse => r !== null),
+          normOpp,
+          6
+        );
+      } else {
+        split.recentGames = [];
+      }
+
       opponentSplitCache.set(cacheKey, { fetchedAt: now, payload: split });
       res.json(split);
     } catch {

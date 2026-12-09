@@ -443,14 +443,22 @@ export interface EspnGameLogResponse {
   }[];
 }
 
-function formatShortDate(iso?: string): string {
+function formatShortDate(iso?: string, includeYear = false): string {
   if (!iso) return 'Recent';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return 'Recent';
+  if (includeYear) {
+    const monthDay = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+    const yr = String(d.getUTCFullYear()).slice(-2);
+    return `${monthDay}, '${yr}`;
+  }
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
 
-function extractRawGameLogEntries(raw: EspnGameLogResponse): {
+function extractRawGameLogEntries(
+  raw: EspnGameLogResponse,
+  includeYear = false
+): {
   entries: GameLogEntry[];
   seasonHighPts: number;
 } {
@@ -491,7 +499,7 @@ function extractRawGameLogEntries(raw: EspnGameLogResponse): {
 
     entries.push({
       gameId: `espn-${ev.eventId}`,
-      date: formatShortDate(meta?.gameDate),
+      date: formatShortDate(meta?.gameDate, includeYear),
       opponent: normalizeEspnTeamCode(meta?.opponent?.abbreviation),
       home: meta?.atVs === 'vs',
       result: meta?.gameResult === 'L' ? 'L' : 'W',
@@ -551,6 +559,31 @@ export function parseEspnAthleteGameLog(
   return { last20, last10, seasonHighPts: current.seasonHighPts };
 }
 
+export function parseEspnOpponentGameLogs(
+  seasonLogs: EspnGameLogResponse[],
+  opponentCode: string,
+  maxGames = 6
+): GameLogEntry[] {
+  const targetOpp = normalizeEspnTeamCode(opponentCode);
+  const collected: GameLogEntry[] = [];
+  const seen = new Set<string>();
+
+  for (const raw of seasonLogs) {
+    if (collected.length >= maxGames) break;
+    const { entries } = extractRawGameLogEntries(raw, true);
+    for (const entry of entries) {
+      if (collected.length >= maxGames) break;
+      if (entry.opponent !== targetOpp) continue;
+      if (seen.has(entry.gameId)) continue;
+      seen.add(entry.gameId);
+      collected.push(entry);
+    }
+  }
+
+  // Return in chronological order (oldest -> newest) for left-to-right charts
+  return collected.reverse();
+}
+
 export interface EspnScoreboardCompetitor {
   homeAway?: string;
   score?: string;
@@ -572,6 +605,33 @@ export interface EspnScoreboardEvent {
     situation?: { lastPlay?: { text?: string } };
     competitors?: EspnScoreboardCompetitor[];
   }[];
+}
+
+export function formatNbaEasternDateParam(date: Date): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/New_York',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const year = parts.find((p) => p.type === 'year')?.value ?? String(date.getUTCFullYear());
+  const month = parts.find((p) => p.type === 'month')?.value ?? String(date.getUTCMonth() + 1).padStart(2, '0');
+  const day = parts.find((p) => p.type === 'day')?.value ?? String(date.getUTCDate()).padStart(2, '0');
+  return `${year}${month}${day}`;
+}
+
+export function filterScoreboardEventsForDate(
+  events: EspnScoreboardEvent[],
+  targetDateParam: string
+): EspnScoreboardEvent[] {
+  if (!/^\d{8}$/.test(targetDateParam)) return events;
+  return events.filter((event) => {
+    if (!event.date) return true;
+    const d = new Date(event.date);
+    if (Number.isNaN(d.getTime())) return true;
+    const eventEtDate = formatNbaEasternDateParam(d);
+    return eventEtDate >= targetDateParam;
+  });
 }
 
 export function parseEspnScoreboardEvents(

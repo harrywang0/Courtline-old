@@ -5,14 +5,19 @@ import {
   advanceLiveSimulationTick,
   buildHistoricalFormSeries,
   buildOpponentComparisonTrajectory,
+  buildPlayerVsTeamComparisonRows,
   buildSeasonTrajectorySeries,
   computeRadarScores,
+  computeRecentGamesSummary,
   detectBoxScoreMilestones,
   filterAndSortPlayers,
   findDefaultMatchupCounterpart,
   findMatchupFromScoreboard,
   getAvailableDayTeams,
   getEffectiveMatchupStats,
+  getLastOpponentGames,
+  getRecentGamesAgainstOpponent,
+  getRecentGamesWindow,
   getScopedStats,
   getTodayGameMap,
   isTripleDouble,
@@ -347,3 +352,109 @@ test('getAvailableDayTeams, getTodayGameMap, and todaysGamesOnly default scoring
   });
   assert.equal(offDayFallback.length, NBA_PLAYERS.length);
 });
+
+test('buildPlayerVsTeamComparisonRows computes vs-team deltas and recent opponent games accurately', () => {
+  const jokic = NBA_PLAYERS.find((p) => p.id === 'nikola-jokic')!;
+  const split = {
+    espnId: '3112335',
+    opponent: 'OKC',
+    hasHistory: true,
+    gamesPlayed: 12,
+    seasonsSpan: '2023-24 – 2026-27',
+    mpg: 36.4,
+    ppg: jokic.seasonStats.ppg + 4.2,
+    rpg: jokic.seasonStats.rpg - 1.1,
+    apg: jokic.seasonStats.apg + 0.8,
+    spg: 1.5,
+    bpg: 0.9,
+    tov: Math.max(0.5, jokic.seasonStats.tov - 0.6),
+    fgPct: 59.0,
+    threePct: 41.0,
+    ftPct: 84.0,
+    tsPct: 67.2,
+    per: 32.1,
+    bySeason: [],
+    source: 'espn' as const,
+  };
+
+  const rows = buildPlayerVsTeamComparisonRows(jokic, split, 'season');
+  const ptsRow = rows.find((r) => r.key === 'ppg')!;
+  const rebRow = rows.find((r) => r.key === 'rpg')!;
+  const tovRow = rows.find((r) => r.key === 'tov')!;
+
+  assert.equal(ptsRow.delta, 4.2);
+  assert.equal(ptsRow.isFavorable, true);
+  assert.equal(rebRow.delta, -1.1);
+  assert.equal(rebRow.isFavorable, false);
+  // Lower turnovers vs team than season average is favorable!
+  assert.equal(tovRow.isFavorable, true);
+
+  // Null split produces null vsTeam & delta without crashing
+  const emptyRows = buildPlayerVsTeamComparisonRows(jokic, null, 'career');
+  assert.equal(emptyRows[0].vsTeam, null);
+  assert.equal(emptyRows[0].delta, null);
+  assert.equal(emptyRows[0].baselineAvg, jokic.careerStats.ppg);
+
+  // Recent meetings filter matches opponent games newest-first
+  const targetOpp = jokic.last20?.[0]?.opponent ?? jokic.last10[0].opponent;
+  const recentVsOpp = getRecentGamesAgainstOpponent(jokic, targetOpp);
+  assert.ok(recentVsOpp.length >= 1);
+  assert.ok(recentVsOpp.every((g) => g.opponent === targetOpp));
+});
+
+test('getRecentGamesWindow and computeRecentGamesSummary compute exact last-6-game averages', () => {
+  const jokic = NBA_PLAYERS.find((p) => p.id === 'nikola-jokic')!;
+  const last6 = getRecentGamesWindow(jokic, 6);
+  assert.equal(last6.length, 6);
+  assert.deepEqual(last6, jokic.last20!.slice(-6));
+
+  const summary = computeRecentGamesSummary(last6, jokic.seasonStats, false);
+  const expectedPpg = Math.round((last6.reduce((s, g) => s + g.pts, 0) / 6) * 10) / 10;
+  const expectedRpg = Math.round((last6.reduce((s, g) => s + g.reb, 0) / 6) * 10) / 10;
+  const expectedApg = Math.round((last6.reduce((s, g) => s + g.ast, 0) / 6) * 10) / 10;
+
+  assert.equal(summary.ppg, expectedPpg);
+  assert.equal(summary.rpg, expectedRpg);
+  assert.equal(summary.apg, expectedApg);
+
+  // Empty games array falls back cleanly to season stats
+  const fallbackSummary = computeRecentGamesSummary([], jokic.seasonStats, false);
+  assert.equal(fallbackSummary.ppg, jokic.seasonStats.ppg);
+
+  // getLastOpponentGames prefers split.recentGames when available, else falls back to last20 vs opponent
+  const splitGames = jokic.last20!.slice(0, 6).map((g, i) => ({
+    ...g,
+    gameId: `vs-uta-${i}`,
+    opponent: 'UTA',
+  }));
+  const fromSplit = getLastOpponentGames(jokic, 'UTA', {
+    espnId: '3112335',
+    opponent: 'UTA',
+    hasHistory: true,
+    gamesPlayed: 6,
+    seasonsSpan: '2025-26 – 2026-27',
+    mpg: 35,
+    ppg: 30,
+    rpg: 12,
+    apg: 9,
+    spg: 1,
+    bpg: 1,
+    tov: 3,
+    fgPct: 58,
+    threePct: 38,
+    ftPct: 82,
+    tsPct: 65,
+    per: 30,
+    bySeason: [],
+    recentGames: splitGames,
+    source: 'espn',
+  });
+  assert.equal(fromSplit.length, 6);
+  assert.equal(fromSplit[0].gameId, 'vs-uta-0');
+
+  const localOpp = jokic.last20![0].opponent;
+  const fromLocal = getLastOpponentGames(jokic, localOpp, null, 6);
+  assert.ok(fromLocal.length >= 1);
+  assert.ok(fromLocal.every((g) => g.opponent === localOpp));
+});
+

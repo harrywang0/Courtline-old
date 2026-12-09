@@ -3,6 +3,8 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  Cell,
+  ComposedChart,
   Legend,
   Line,
   LineChart,
@@ -11,83 +13,85 @@ import {
   PolarRadiusAxis,
   Radar,
   RadarChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
-import { Bookmark, Plus, RotateCcw, Trash2, X } from 'lucide-react';
-import { NBA_TEAMS } from '../data/nbaTeams';
+import { Bookmark, RotateCcw, Trash2 } from 'lucide-react';
+import { NBA_TEAMS, NBA_TEAM_LIST } from '../data/nbaTeams';
 import type {
   NBAPlayer,
   NextTeamMatchup,
   OpponentHistoricalSplit,
   SavedComparisonPreset,
-  ScopedStatSummary,
   StatScope,
   TrendMetricKey,
 } from '../types/nba';
 import {
-  buildOpponentComparisonTrajectory,
-  buildSeasonTrajectorySeries,
+  buildHistoricalFormSeries,
+  buildPlayerVsTeamComparisonRows,
   computeOpponentSplitFromGameLog,
   computeRadarScoresForSummaries,
+  computeRecentGamesSummary,
   getEffectiveMatchupStats,
+  getLastOpponentGames,
   getScopedStats,
   METRIC_LABELS,
+  type HistoricalFormPoint,
 } from '../utils/nbaAnalytics';
 import { PlayerAvatar } from './PlayerAvatar';
-
-type CompareViewScope = 'vsMatchup' | StatScope;
 
 interface PlayerCompareStudioProps {
   players: NBAPlayer[];
   seasonLabel: string;
   isLoadingHistory?: boolean;
-  selectedPlayerIds: string[];
   focusPlayer: NBAPlayer | null;
   focusMatchup: NextTeamMatchup | null;
   isLoadingMatchup?: boolean;
-  hasCustomComparison?: boolean;
   savedComparisons: SavedComparisonPreset[];
   isDark: boolean;
   isSignedIn: boolean;
-  onChangeSelectedIds: (ids: string[]) => void;
   onSelectFocusPlayer: (playerId: string) => void;
-  onResetToMatchupDefault: () => void;
   onSaveComparison: (name: string, playerIds: string[], scope: StatScope) => void;
   onDeleteComparison: (id: string) => void;
   onSelectPlayerDetail: (player: NBAPlayer) => void;
 }
 
-const SERIES_COLORS = ['#EA580C', '#3B82F6', '#10B981', '#A855F7'];
-
 const COMPARE_METRICS: TrendMetricKey[] = ['ppg', 'rpg', 'apg', 'tsPct', 'threePct', 'per'];
+const FORM_METRICS: { key: 'pts' | 'reb' | 'ast'; label: string }[] = [
+  { key: 'pts', label: 'Points' },
+  { key: 'reb', label: 'Rebounds' },
+  { key: 'ast', label: 'Assists' },
+];
+
+function formatSignedDelta(delta: number | null, unit = ''): string {
+  if (delta === null) return '—';
+  const sign = delta > 0 ? '+' : '';
+  return `${sign}${delta.toFixed(1)}${unit}`;
+}
 
 export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
   players,
   seasonLabel,
   isLoadingHistory = false,
-  selectedPlayerIds,
   focusPlayer,
   focusMatchup,
   isLoadingMatchup = false,
-  hasCustomComparison = false,
   savedComparisons,
   isDark,
   isSignedIn,
-  onChangeSelectedIds,
   onSelectFocusPlayer,
-  onResetToMatchupDefault,
   onSaveComparison,
   onDeleteComparison,
   onSelectPlayerDetail,
 }) => {
-  const [scope, setScope] = useState<CompareViewScope>('vsMatchup');
+  const [baselineScope, setBaselineScope] = useState<'season' | 'career'>('season');
+  const [customOpponent, setCustomOpponent] = useState<string | null>(null);
+  const [formMetric, setFormMetric] = useState<'pts' | 'reb' | 'ast'>('pts');
   const [chartMode, setChartMode] = useState<'bars' | 'trend'>('bars');
   const [trendMetric, setTrendMetric] = useState<TrendMetricKey>('ppg');
-  const [pickerSearch, setPickerSearch] = useState('');
-  const [pickerValue, setPickerValue] = useState('');
   const [presetName, setPresetName] = useState('');
   const [saveError, setSaveError] = useState('');
 
@@ -96,380 +100,241 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
   const [loadingSplitKeys, setLoadingSplitKeys] = useState<Record<string, boolean>>({});
   const splitRequestsRef = useRef<Set<string>>(new Set());
 
-  const scopes: { id: CompareViewScope; label: string }[] = useMemo(
-    () => [
-      { id: 'vsMatchup', label: 'vs Matchup History' },
-      { id: 'season', label: `${seasonLabel} Season` },
-      { id: 'career', label: 'Career' },
-      { id: 'last20', label: 'Last 20' },
-      { id: 'last10', label: 'Last 10' },
-      { id: 'live', label: 'Live' },
-    ],
-    [seasonLabel]
-  );
-
-  const selectedPlayers = useMemo(
-    () =>
-      selectedPlayerIds
-        .map((id) => players.find((p) => p.id === id))
-        .filter((p): p is NBAPlayer => Boolean(p)),
-    [players, selectedPlayerIds]
-  );
-
-  // Determine the target opponent team for each compared player in the active matchup
-  const targetOpponentByPlayerId = useMemo(() => {
-    const map: Record<string, string> = {};
-    const primary = focusPlayer ?? selectedPlayers[0];
-    const secondary = selectedPlayers[1];
-
-    for (const player of selectedPlayers) {
-      if (focusMatchup) {
-        if (player.team === focusMatchup.team) {
-          map[player.id] = focusMatchup.opponent;
-        } else if (player.team === focusMatchup.opponent) {
-          map[player.id] = focusMatchup.team;
-        } else {
-          map[player.id] = focusMatchup.opponent;
-        }
-      } else if (primary && secondary) {
-        map[player.id] = player.id === primary.id ? secondary.team : primary.team;
-      } else {
-        map[player.id] = player.team;
-      }
-    }
-    return map;
-  }, [selectedPlayers, focusPlayer, focusMatchup]);
-
-  // Fetch live multi-season ESPN opponent splits for every compared player vs their target opponent
+  // Reset custom opponent whenever focus player changes so we always default to their current/next matchup
   useEffect(() => {
-    for (const player of selectedPlayers) {
-      const opp = targetOpponentByPlayerId[player.id];
-      if (!opp || opp === player.team || !player.espnId) continue;
+    setCustomOpponent(null);
+  }, [focusPlayer?.id]);
 
-      const key = `${player.espnId}:${opp}`;
-      if (opponentSplits[key] || splitRequestsRef.current.has(key)) continue;
-
-      splitRequestsRef.current.add(key);
-      setLoadingSplitKeys((prev) => ({ ...prev, [key]: true }));
-
-      fetch(`/api/nba/player/${encodeURIComponent(player.espnId)}/vs/${encodeURIComponent(opp)}`)
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data: OpponentHistoricalSplit | null) => {
-          if (data && typeof data.gamesPlayed === 'number') {
-            setOpponentSplits((prev) => ({ ...prev, [key]: data }));
-          }
-        })
-        .catch(() => {
-          // Graceful fallback to recent game-log opponent split
-        })
-        .finally(() => {
-          splitRequestsRef.current.delete(key);
-          setLoadingSplitKeys((prev) => {
-            const copy = { ...prev };
-            delete copy[key];
-            return copy;
-          });
-        });
+  // Active opponent team: custom team if explicitly picked, else current/next game opponent
+  const activeOpponent = useMemo(() => {
+    if (customOpponent && customOpponent !== focusPlayer?.team) {
+      return customOpponent;
     }
-  }, [selectedPlayers, targetOpponentByPlayerId, opponentSplits]);
+    if (focusMatchup?.opponent && focusMatchup.opponent !== focusPlayer?.team) {
+      return focusMatchup.opponent;
+    }
+    return NBA_TEAM_LIST.find((t) => t.tricode !== focusPlayer?.team)?.tricode ?? 'BOS';
+  }, [customOpponent, focusMatchup, focusPlayer?.team]);
 
-  // Resolve the active split object per player (live ESPN multi-season split -> game log fallback)
-  const resolvedSplitsByPlayerId = useMemo(() => {
-    const map: Record<string, OpponentHistoricalSplit | null> = {};
-    for (const player of selectedPlayers) {
-      const opp = targetOpponentByPlayerId[player.id];
-      if (!opp || opp === player.team) {
-        map[player.id] = null;
-        continue;
-      }
-      const key = player.espnId ? `${player.espnId}:${opp}` : '';
-      const fetched = key ? opponentSplits[key] : undefined;
-      if (fetched) {
-        map[player.id] = fetched;
-      } else {
-        const localSplit = computeOpponentSplitFromGameLog(player, opp);
-        map[player.id] = localSplit.hasHistory ? localSplit : null;
-      }
+  const isUsingScheduledMatchup = Boolean(
+    focusMatchup && activeOpponent === focusMatchup.opponent
+  );
+
+  // Fetch live multi-season ESPN split for focusPlayer vs activeOpponent
+  useEffect(() => {
+    if (!focusPlayer?.espnId || !activeOpponent || activeOpponent === focusPlayer.team) return;
+    const key = `${focusPlayer.espnId}:${activeOpponent}`;
+    if (opponentSplits[key] || splitRequestsRef.current.has(key)) return;
+
+    splitRequestsRef.current.add(key);
+    setLoadingSplitKeys((prev) => ({ ...prev, [key]: true }));
+
+    fetch(
+      `/api/nba/player/${encodeURIComponent(focusPlayer.espnId)}/vs/${encodeURIComponent(activeOpponent)}`
+    )
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: OpponentHistoricalSplit | null) => {
+        if (data && typeof data.gamesPlayed === 'number') {
+          setOpponentSplits((prev) => ({ ...prev, [key]: data }));
+        }
+      })
+      .catch(() => {
+        // Fallback to recent game-log split handled below
+      })
+      .finally(() => {
+        splitRequestsRef.current.delete(key);
+        setLoadingSplitKeys((prev) => {
+          const copy = { ...prev };
+          delete copy[key];
+          return copy;
+        });
+      });
+  }, [focusPlayer?.espnId, focusPlayer?.team, activeOpponent, opponentSplits]);
+
+  const splitKey =
+    focusPlayer?.espnId && activeOpponent ? `${focusPlayer.espnId}:${activeOpponent}` : '';
+  const isSplitLoading = Boolean(splitKey && loadingSplitKeys[splitKey]);
+
+  const activeSplit = useMemo<OpponentHistoricalSplit | null>(() => {
+    if (!focusPlayer || !activeOpponent || activeOpponent === focusPlayer.team) return null;
+    const fetched = splitKey ? opponentSplits[splitKey] : undefined;
+    if (fetched) return fetched;
+    const localSplit = computeOpponentSplitFromGameLog(focusPlayer, activeOpponent);
+    return localSplit.hasHistory ? localSplit : null;
+  }, [focusPlayer, activeOpponent, splitKey, opponentSplits]);
+
+  const hasHistory = Boolean(activeSplit && activeSplit.hasHistory && activeSplit.gamesPlayed > 0);
+
+  const baselineStats = useMemo(
+    () => (focusPlayer ? getScopedStats(focusPlayer, baselineScope) : null),
+    [focusPlayer, baselineScope]
+  );
+
+  const vsTeamStats = useMemo(
+    () => (focusPlayer ? getEffectiveMatchupStats(focusPlayer, activeSplit) : null),
+    [focusPlayer, activeSplit]
+  );
+
+  const comparisonRows = useMemo(
+    () =>
+      focusPlayer
+        ? buildPlayerVsTeamComparisonRows(focusPlayer, activeSplit, baselineScope)
+        : [],
+    [focusPlayer, activeSplit, baselineScope]
+  );
+
+  // Last 6 historical games of focusPlayer vs activeOpponent (fetched across seasons from ESPN)
+  const last6Games = useMemo(
+    () => (focusPlayer ? getLastOpponentGames(focusPlayer, activeOpponent, activeSplit, 6) : []),
+    [focusPlayer, activeOpponent, activeSplit]
+  );
+
+  const last6Summary = useMemo(
+    () =>
+      focusPlayer
+        ? computeRecentGamesSummary(last6Games, focusPlayer.seasonStats, Boolean(focusPlayer.liveBox))
+        : null,
+    [focusPlayer, last6Games]
+  );
+
+  const last6Baseline = useMemo(() => {
+    if (!baselineStats) return 0;
+    switch (formMetric) {
+      case 'pts':
+        return baselineStats.ppg;
+      case 'reb':
+        return baselineStats.rpg;
+      case 'ast':
+        return baselineStats.apg;
+    }
+  }, [baselineStats, formMetric]);
+
+  const last6ChartData = useMemo(
+    () => buildHistoricalFormSeries(last6Games, formMetric, last6Baseline),
+    [last6Games, formMetric, last6Baseline]
+  );
+
+  const last6ChartLookup = useMemo(() => {
+    const map = new Map<string, HistoricalFormPoint>();
+    for (const pt of last6ChartData) {
+      map.set(pt.key, pt);
     }
     return map;
-  }, [selectedPlayers, targetOpponentByPlayerId, opponentSplits]);
+  }, [last6ChartData]);
 
-  const isAnySplitLoading = useMemo(
-    () =>
-      selectedPlayers.some((player) => {
-        const opp = targetOpponentByPlayerId[player.id];
-        return Boolean(player.espnId && opp && loadingSplitKeys[`${player.espnId}:${opp}`]);
-      }),
-    [selectedPlayers, targetOpponentByPlayerId, loadingSplitKeys]
+  const last6AboveCount = useMemo(
+    () => last6ChartData.filter((pt) => pt.isAboveAvg).length,
+    [last6ChartData]
   );
+  const last6BelowCount = last6ChartData.length - last6AboveCount;
 
-  // Compute effective ScopedStatSummary per player based on active scope
-  const playerSummaries = useMemo(() => {
-    return selectedPlayers.map((player) => {
-      const opp = targetOpponentByPlayerId[player.id] ?? '';
-      const split = resolvedSplitsByPlayerId[player.id];
-      if (scope === 'vsMatchup') {
-        const eff = getEffectiveMatchupStats(player, split);
-        return {
-          player,
-          targetOpponent: opp,
-          split,
-          stats: eff as ScopedStatSummary,
-          isOpponentHistory: eff.isOpponentHistory,
-          gamesVsOpponent: eff.gamesVsOpponent,
-        };
-      }
-      return {
-        player,
-        targetOpponent: opp,
-        split,
-        stats: getScopedStats(player, scope),
-        isOpponentHistory: false,
-        gamesVsOpponent: split?.gamesPlayed ?? 0,
-      };
-    });
-  }, [selectedPlayers, targetOpponentByPlayerId, resolvedSplitsByPlayerId, scope]);
+  const baselineLabel = baselineScope === 'season' ? `${seasonLabel} Avg` : 'Career Avg';
 
-  const radarData = useMemo(
-    () =>
-      computeRadarScoresForSummaries(
-        playerSummaries.map((item) => ({ id: item.player.id, stats: item.stats }))
-      ),
-    [playerSummaries]
-  );
-
-  // Grouped Bar Chart data comparing core counting stats directly
-  const countingBarData = useMemo(() => {
-    const categories: { metric: string; key: 'ppg' | 'rpg' | 'apg' | 'per' }[] = [
+  // Grouped bar chart comparing vs Opponent Team against Season / Career Baseline
+  const barChartData = useMemo(() => {
+    if (!vsTeamStats || !baselineStats) return [];
+    const cats: { metric: string; key: 'ppg' | 'rpg' | 'apg' | 'per' | 'mpg' }[] = [
       { metric: 'PPG', key: 'ppg' },
       { metric: 'RPG', key: 'rpg' },
       { metric: 'APG', key: 'apg' },
       { metric: 'PER', key: 'per' },
+      { metric: 'MPG', key: 'mpg' },
     ];
-    return categories.map((cat) => {
-      const row: Record<string, string | number> = { metric: cat.metric };
-      for (const item of playerSummaries) {
-        row[item.player.id] = item.stats[cat.key];
-      }
-      return row;
-    });
-  }, [playerSummaries]);
+    return cats.map((c) => ({
+      metric: c.metric,
+      vsTeam: hasHistory ? vsTeamStats[c.key] : 0,
+      baseline: baselineStats[c.key],
+    }));
+  }, [vsTeamStats, baselineStats, hasHistory]);
 
-  // Season-by-season trajectory (vs matchup opponent when in vsMatchup scope, else overall career)
-  const trajectoryData = useMemo(() => {
-    if (scope === 'vsMatchup') {
-      const oppSeries = buildOpponentComparisonTrajectory(
-        playerSummaries.map((item) => ({ id: item.player.id, split: item.split })),
-        trendMetric
-      );
-      if (oppSeries.length > 0) return oppSeries;
-    }
-    return buildSeasonTrajectorySeries(selectedPlayers, trendMetric);
-  }, [scope, playerSummaries, selectedPlayers, trendMetric]);
+  // Season-by-season trend vs activeOpponent
+  const seasonTrendData = useMemo(() => {
+    if (!activeSplit || activeSplit.bySeason.length === 0) return [];
+    return activeSplit.bySeason.map((entry) => ({
+      season: entry.season,
+      gp: entry.gp,
+      value: entry[trendMetric],
+    }));
+  }, [activeSplit, trendMetric]);
 
-  const availableToAdd = useMemo(() => {
-    const q = pickerSearch.trim().toLowerCase();
-    return players
-      .filter((p) => !selectedPlayerIds.includes(p.id))
-      .filter((p) => !q || p.name.toLowerCase().includes(q) || p.team.toLowerCase().includes(q))
-      .sort((a, b) => {
-        // Surface players on the matchup opponent team first when not searching
-        if (!q && focusMatchup) {
-          const aOpp = a.team === focusMatchup.opponent ? 1 : 0;
-          const bOpp = b.team === focusMatchup.opponent ? 1 : 0;
-          if (aOpp !== bOpp) return bOpp - aOpp;
-          if (focusPlayer) {
-            const aSamePos = a.position === focusPlayer.position ? 1 : 0;
-            const bSamePos = b.position === focusPlayer.position ? 1 : 0;
-            if (aSamePos !== bSamePos) return bSamePos - aSamePos;
-          }
-        }
-        return b.seasonStats.ppg - a.seasonStats.ppg;
-      })
-      .slice(0, 140);
-  }, [players, selectedPlayerIds, pickerSearch, focusMatchup, focusPlayer]);
+  const baselineMetricRefValue = useMemo(() => {
+    if (!baselineStats) return 0;
+    return baselineStats[trendMetric];
+  }, [baselineStats, trendMetric]);
 
-  // Opposing roster options for quick same-position / opponent swap on Player 2
-  const opponentRosterOptions = useMemo(() => {
-    if (!focusMatchup) return [];
-    return players
-      .filter((p) => p.team === focusMatchup.opponent)
-      .sort((a, b) => {
-        if (focusPlayer) {
-          const aPos = a.position === focusPlayer.position ? 1 : 0;
-          const bPos = b.position === focusPlayer.position ? 1 : 0;
-          if (aPos !== bPos) return bPos - aPos;
-        }
-        return b.seasonStats.ppg - a.seasonStats.ppg;
-      });
-  }, [players, focusMatchup, focusPlayer]);
+  // Radar overlaying Player vs Opponent Team against Player's Season / Career Baseline
+  const radarData = useMemo(() => {
+    if (!vsTeamStats || !baselineStats) return [];
+    return computeRadarScoresForSummaries([
+      { id: 'vsTeam', stats: vsTeamStats },
+      { id: 'baseline', stats: baselineStats },
+    ]);
+  }, [vsTeamStats, baselineStats]);
 
+  // Focus player selector choices (top 150 active players by PPG + currently selected player)
   const focusPlayerChoices = useMemo(
     () => [...players].sort((a, b) => b.seasonStats.ppg - a.seasonStats.ppg).slice(0, 150),
     [players]
   );
 
-  const statRows = useMemo(() => {
-    const rows: {
-      label: string;
-      unit: string;
-      higherBetter: boolean;
-      seasonKey?: keyof ScopedStatSummary;
-      values: { playerId: string; value: number; seasonBaseline?: number }[];
-    }[] = [
-      {
-        label: 'Points (PPG)',
-        unit: '',
-        higherBetter: true,
-        values: playerSummaries.map((s) => ({
-          playerId: s.player.id,
-          value: s.stats.ppg,
-          seasonBaseline: s.player.seasonStats.ppg,
-        })),
-      },
-      {
-        label: 'Rebounds (RPG)',
-        unit: '',
-        higherBetter: true,
-        values: playerSummaries.map((s) => ({
-          playerId: s.player.id,
-          value: s.stats.rpg,
-          seasonBaseline: s.player.seasonStats.rpg,
-        })),
-      },
-      {
-        label: 'Assists (APG)',
-        unit: '',
-        higherBetter: true,
-        values: playerSummaries.map((s) => ({
-          playerId: s.player.id,
-          value: s.stats.apg,
-          seasonBaseline: s.player.seasonStats.apg,
-        })),
-      },
-      {
-        label: 'Steals (SPG)',
-        unit: '',
-        higherBetter: true,
-        values: playerSummaries.map((s) => ({
-          playerId: s.player.id,
-          value: s.stats.spg,
-          seasonBaseline: s.player.seasonStats.spg,
-        })),
-      },
-      {
-        label: 'Blocks (BPG)',
-        unit: '',
-        higherBetter: true,
-        values: playerSummaries.map((s) => ({
-          playerId: s.player.id,
-          value: s.stats.bpg,
-          seasonBaseline: s.player.seasonStats.bpg,
-        })),
-      },
-      {
-        label: 'Field Goal %',
-        unit: '%',
-        higherBetter: true,
-        values: playerSummaries.map((s) => ({
-          playerId: s.player.id,
-          value: s.stats.fgPct,
-          seasonBaseline: s.player.seasonStats.fgPct,
-        })),
-      },
-      {
-        label: '3-Point %',
-        unit: '%',
-        higherBetter: true,
-        values: playerSummaries.map((s) => ({
-          playerId: s.player.id,
-          value: s.stats.threePct,
-          seasonBaseline: s.player.seasonStats.threePct,
-        })),
-      },
-      {
-        label: 'True Shooting %',
-        unit: '%',
-        higherBetter: true,
-        values: playerSummaries.map((s) => ({
-          playerId: s.player.id,
-          value: s.stats.tsPct,
-          seasonBaseline: s.player.seasonStats.tsPct,
-        })),
-      },
-      {
-        label: 'Efficiency (PER)',
-        unit: '',
-        higherBetter: true,
-        values: playerSummaries.map((s) => ({
-          playerId: s.player.id,
-          value: s.stats.per,
-          seasonBaseline: s.player.seasonStats.per,
-        })),
-      },
-      {
-        label: 'Minutes (MPG)',
-        unit: '',
-        higherBetter: true,
-        values: playerSummaries.map((s) => ({
-          playerId: s.player.id,
-          value: s.stats.mpg,
-          seasonBaseline: s.player.seasonStats.mpg,
-        })),
-      },
-      {
-        label: 'Turnovers',
-        unit: '',
-        higherBetter: false,
-        values: playerSummaries.map((s) => ({
-          playerId: s.player.id,
-          value: s.stats.tov,
-          seasonBaseline: s.player.seasonStats.tov,
-        })),
-      },
-    ];
+  // Opponent team choices (all 29 opposing franchises, with current/next game opponent first)
+  const opponentTeamChoices = useMemo(() => {
+    const others = NBA_TEAM_LIST.filter((t) => t.tricode !== focusPlayer?.team);
+    if (!focusMatchup?.opponent) return others;
+    return [...others].sort((a, b) => {
+      if (a.tricode === focusMatchup.opponent) return -1;
+      if (b.tricode === focusMatchup.opponent) return 1;
+      return a.city.localeCompare(b.city);
+    });
+  }, [focusPlayer?.team, focusMatchup?.opponent]);
 
-    return rows;
-  }, [playerSummaries]);
-
-  const handleAddPlayer = () => {
-    if (!pickerValue || selectedPlayerIds.length >= 4) return;
-    if (!selectedPlayerIds.includes(pickerValue)) {
-      onChangeSelectedIds([...selectedPlayerIds, pickerValue]);
-    }
-    setPickerValue('');
-  };
-
-  const handleSwapCounterpart = (newOpponentPlayerId: string) => {
-    if (!focusPlayer || !newOpponentPlayerId) return;
-    const rest = selectedPlayerIds.slice(2).filter((id) => id !== newOpponentPlayerId);
-    onChangeSelectedIds([focusPlayer.id, newOpponentPlayerId, ...rest]);
-  };
-
-  const handleRemovePlayer = (id: string) => {
-    if (selectedPlayerIds.length <= 2) return;
-    onChangeSelectedIds(selectedPlayerIds.filter((pid) => pid !== id));
-  };
-
-  const handleSaveSubmit = (e: React.FormEvent) => {
+  const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!focusPlayer) return;
     const trimmed = presetName.trim();
-    if (!trimmed) {
-      setSaveError('Enter a name for this comparison.');
-      return;
-    }
-    if (selectedPlayers.length < 2) {
-      setSaveError('Select at least 2 players to save.');
+    if (trimmed.length < 2) {
+      setSaveError('Enter a name (at least 2 characters) to save this matchup.');
       return;
     }
     setSaveError('');
-    const persistScope: StatScope = scope === 'vsMatchup' ? 'career' : scope;
-    onSaveComparison(trimmed, selectedPlayerIds, persistScope);
+    // Encode [playerId, `team-${opponent}`] to stay 100% compatible with Firestore validation rules
+    onSaveComparison(trimmed, [focusPlayer.id, `team-${activeOpponent}`], baselineScope);
     setPresetName('');
+  };
+
+  const handleLoadPreset = (preset: SavedComparisonPreset) => {
+    const firstId = preset.playerIds[0];
+    const secondId = preset.playerIds[1];
+    if (firstId) {
+      onSelectFocusPlayer(firstId);
+    }
+    if (secondId?.startsWith('team-')) {
+      const opp = secondId.slice(5);
+      if (NBA_TEAMS[opp]) {
+        setCustomOpponent(opp);
+      }
+    } else if (secondId) {
+      const legacySecond = players.find((p) => p.id === secondId);
+      if (legacySecond) {
+        setCustomOpponent(legacySecond.team);
+      }
+    }
+    if (preset.statScope === 'career') {
+      setBaselineScope('career');
+    } else {
+      setBaselineScope('season');
+    }
   };
 
   const gridStroke = isDark ? 'rgba(255,255,255,0.1)' : 'rgba(15,23,42,0.1)';
   const axisColor = isDark ? '#94A3B8' : '#64748B';
+  const aboveBarFill = isDark ? '#10B981' : '#059669';
+  const belowBarFill = isDark ? '#EF4444' : '#DC2626';
+  const avgLineStroke = isDark ? '#E2E8F0' : '#334155';
+  const homeTickColor = isDark ? '#38BDF8' : '#0369A1';
+  const awayTickColor = isDark ? '#FBBF24' : '#B45309';
+  const opponentTickColor = isDark ? '#E2E8F0' : '#0F172A';
+  const selectedFormMetricLabel = FORM_METRICS.find((m) => m.key === formMetric)?.label ?? 'Points';
   const tooltipStyle = {
     backgroundColor: isDark ? '#121821' : '#FFFFFF',
     borderColor: isDark ? 'rgba(255,255,255,0.12)' : '#E2E8F0',
@@ -478,120 +343,116 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
     fontSize: '12px',
   };
 
-  const primaryTeamInfo = focusMatchup ? NBA_TEAMS[focusMatchup.team] : null;
-  const oppTeamInfo = focusMatchup ? NBA_TEAMS[focusMatchup.opponent] : null;
-  const secondPlayer = selectedPlayers[1] ?? null;
+  if (!focusPlayer) {
+    return (
+      <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-10 text-center">
+        <p className="text-sm text-slate-500 dark:text-slate-400">
+          Loading NBA player roster...
+        </p>
+      </div>
+    );
+  }
+
+  const playerTeamInfo = NBA_TEAMS[focusPlayer.team];
+  const oppTeamInfo = NBA_TEAMS[activeOpponent];
+  const playerLastName = focusPlayer.name.split(' ').slice(-1)[0];
+  const ptsRow = comparisonRows.find((r) => r.key === 'ppg');
+  const rebRow = comparisonRows.find((r) => r.key === 'rpg');
+  const astRow = comparisonRows.find((r) => r.key === 'apg');
+  const tsRow = comparisonRows.find((r) => r.key === 'tsPct');
 
   return (
     <div className="space-y-6">
-      {/* Header + Scope Switcher */}
+      {/* Header + Baseline Switcher */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white">
-            Matchup Comparison Studio
+            Player vs Team Matchup
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Centered on your last selected player against their same-position counterpart in the current or next upcoming game, focused on historical averages vs that opponent.
+            Selected player profile, last 6 games historical form, and multi-season splits against their upcoming opponent.
           </p>
         </div>
 
         <div
           role="group"
-          aria-label="Comparison stat scope"
-          className="inline-flex flex-wrap lg:flex-nowrap shrink-0 items-center p-1 rounded-lg bg-slate-200/80 dark:bg-white/5 border border-slate-200 dark:border-white/10 self-start"
+          aria-label="Baseline comparison scope"
+          className="inline-flex shrink-0 items-center p-1 rounded-lg bg-slate-200/80 dark:bg-white/5 border border-slate-200 dark:border-white/10 self-start"
         >
-          {scopes.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setScope(item.id)}
-              aria-pressed={scope === item.id}
-              className={`min-h-[38px] px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                scope === item.id
-                  ? item.id === 'vsMatchup'
-                    ? 'bg-[#EA580C] text-white shadow-xs'
-                    : 'bg-white dark:bg-[#1C2636] text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
+          <button
+            type="button"
+            onClick={() => setBaselineScope('season')}
+            aria-pressed={baselineScope === 'season'}
+            className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+              baselineScope === 'season'
+                ? 'bg-[#EA580C] text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            vs {seasonLabel} Avg
+          </button>
+          <button
+            type="button"
+            onClick={() => setBaselineScope('career')}
+            aria-pressed={baselineScope === 'career'}
+            className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+              baselineScope === 'career'
+                ? 'bg-[#EA580C] text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            vs Career Avg
+          </button>
         </div>
       </div>
 
-      {/* Active Current / Next Matchup Context Banner */}
-      <section className="rounded-xl border border-[#EA580C]/35 bg-white dark:bg-[#121821] p-4 sm:p-5">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1 min-w-0">
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-mono">
-              <span className="font-bold text-[#EA580C]">
-                {focusMatchup
-                  ? focusMatchup.status === 'live'
-                    ? `LIVE MATCHUP · ${focusMatchup.clockOrTime}`
-                    : `NEXT UPCOMING GAME · ${focusMatchup.clockOrTime}`
-                  : isLoadingMatchup
-                    ? 'SYNCING NEXT MATCHUP FROM ESPN...'
-                    : 'SAME-POSITION MATCHUP'}
-              </span>
-              {focusPlayer && (
-                <>
-                  <span className="text-slate-400 dark:text-slate-600">·</span>
-                  <span className="text-slate-600 dark:text-slate-300 font-semibold">
-                    Position: {focusPlayer.position}
-                    {secondPlayer ? ` vs ${secondPlayer.position}` : ''}
-                  </span>
-                </>
-              )}
-            </div>
-
-            <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-              {focusMatchup ? (
-                <>
-                  {primaryTeamInfo ? `${primaryTeamInfo.city} ${primaryTeamInfo.name}` : focusMatchup.team}{' '}
-                  <span className="text-[#EA580C] font-mono text-xl sm:text-2xl">
-                    {focusMatchup.home ? 'vs' : '@'}
-                  </span>{' '}
-                  {oppTeamInfo ? `${oppTeamInfo.city} ${oppTeamInfo.name}` : focusMatchup.opponent}
-                  {focusMatchup.status === 'live' &&
-                    focusMatchup.teamScore !== undefined &&
-                    focusMatchup.opponentScore !== undefined && (
-                      <span className="ml-2.5 font-mono text-xl text-slate-700 dark:text-slate-200 tabular-nums">
-                        ({focusMatchup.teamScore}–{focusMatchup.opponentScore})
-                      </span>
-                    )}
-                </>
-              ) : focusPlayer ? (
-                `${focusPlayer.name} (${focusPlayer.team} · ${focusPlayer.position})`
-              ) : (
-                'NBA Matchup Comparison'
-              )}
-            </h2>
-
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {focusMatchup
-                ? `${focusMatchup.home ? 'Home' : 'Away'} · ${focusMatchup.arena} · ${focusMatchup.broadcast}`
-                : 'Select any player across Live or Players to automatically load their current or next game matchup.'}
-            </p>
+      {/* First Window: Selected Player Profile & Last 6 Games Historical Form (mirrors Players tab detail modal) */}
+      <section className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] overflow-hidden">
+        {/* Player Identity Header + Player / Opponent Selectors */}
+        <div className="px-4 sm:px-5 py-4 border-b border-slate-200 dark:border-white/10 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => onSelectPlayerDetail(focusPlayer)}
+              className="flex items-center gap-3.5 text-left group min-w-0"
+            >
+              <PlayerAvatar
+                team={focusPlayer.team}
+                jersey={focusPlayer.jersey}
+                name={focusPlayer.name}
+                headshotUrl={focusPlayer.headshotUrl}
+                size="md"
+              />
+              <div className="min-w-0">
+                <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white group-hover:text-[#EA580C] transition-colors truncate leading-none">
+                  {focusPlayer.name}
+                </h2>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 truncate">
+                  {playerTeamInfo ? `${playerTeamInfo.city} ${playerTeamInfo.name}` : focusPlayer.team} ·{' '}
+                  {focusPlayer.position} · #{focusPlayer.jersey} · Age {focusPlayer.age}
+                  {focusPlayer.dataSource === 'espn' ? ' · Live ESPN Stats' : ''}
+                </p>
+              </div>
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
               <label
-                htmlFor="focus-player-select"
+                htmlFor="compare-focus-player"
                 className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap"
               >
-                Focus Player:
+                Player:
               </label>
               <select
-                id="focus-player-select"
-                value={focusPlayer?.id ?? ''}
+                id="compare-focus-player"
+                value={focusPlayer.id}
                 onChange={(e) => {
                   if (e.target.value) onSelectFocusPlayer(e.target.value);
                 }}
-                className="min-h-[40px] max-w-[210px] px-2.5 rounded-lg border border-slate-200 dark:border-white/12 bg-slate-50 dark:bg-[#0B0F14] text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#EA580C]"
+                className="min-h-[40px] max-w-[215px] px-2.5 rounded-lg border border-slate-200 dark:border-white/12 bg-slate-50 dark:bg-[#0B0F14] text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#EA580C]"
               >
-                {focusPlayer && !focusPlayerChoices.some((p) => p.id === focusPlayer.id) && (
+                {!focusPlayerChoices.some((p) => p.id === focusPlayer.id) && (
                   <option value={focusPlayer.id}>
                     {focusPlayer.name} ({focusPlayer.team} · {focusPlayer.position})
                   </option>
@@ -604,250 +465,537 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
               </select>
             </div>
 
-            {hasCustomComparison && (
+            <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
+              <label
+                htmlFor="compare-opponent-team"
+                className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap"
+              >
+                Opponent:
+              </label>
+              <select
+                id="compare-opponent-team"
+                value={activeOpponent}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  if (focusMatchup && next === focusMatchup.opponent) {
+                    setCustomOpponent(null);
+                  } else {
+                    setCustomOpponent(next);
+                  }
+                }}
+                className="min-h-[40px] max-w-[225px] px-2.5 rounded-lg border border-slate-200 dark:border-white/12 bg-slate-50 dark:bg-[#0B0F14] text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#EA580C]"
+              >
+                {opponentTeamChoices.map((t) => {
+                  const isNext = focusMatchup?.opponent === t.tricode;
+                  const tag = isNext
+                    ? focusMatchup?.status === 'live'
+                      ? ' (Live Now)'
+                      : ' (Next Game)'
+                    : '';
+                  return (
+                    <option key={t.tricode} value={t.tricode}>
+                      {t.tricode} — {t.city} {t.name}
+                      {tag}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            {customOpponent && focusMatchup && (
               <button
                 type="button"
-                onClick={onResetToMatchupDefault}
+                onClick={() => setCustomOpponent(null)}
                 className="min-h-[40px] px-3 rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-white/5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#EA580C] hover:text-[#EA580C] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
               >
                 <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                Reset to Matchup
+                Reset to Next Game
               </button>
+            )}
+          </div>
+        </div>
+
+        <div className="p-4 sm:p-5 space-y-5">
+          {/* Live Game Callout (if active tonight) */}
+          {focusPlayer.liveBox && (
+            <div className="rounded-lg border border-[#EA580C]/35 bg-slate-50/70 dark:bg-[#0B0F14]/70 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-mono font-semibold text-[#EA580C]">
+                  Live Tonight · {focusPlayer.liveBox.quarter} {focusPlayer.liveBox.clock} vs {focusPlayer.liveBox.opponent}
+                </p>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                  {focusPlayer.liveBox.min} MIN · {focusPlayer.liveBox.fgm}-{focusPlayer.liveBox.fga} FG ·{' '}
+                  {focusPlayer.liveBox.tpm}-{focusPlayer.liveBox.tpa} 3PT
+                </p>
+              </div>
+              <div className="flex items-center gap-5 font-mono tabular-nums">
+                <div>
+                  <span className="text-lg font-bold text-slate-900 dark:text-white block">{focusPlayer.liveBox.pts}</span>
+                  <span className="text-[11px] font-sans text-slate-500 dark:text-slate-400">PTS</span>
+                </div>
+                <div>
+                  <span className="text-lg font-semibold text-slate-800 dark:text-slate-200 block">{focusPlayer.liveBox.reb}</span>
+                  <span className="text-[11px] font-sans text-slate-500 dark:text-slate-400">REB</span>
+                </div>
+                <div>
+                  <span className="text-lg font-semibold text-slate-800 dark:text-slate-200 block">{focusPlayer.liveBox.ast}</span>
+                  <span className="text-[11px] font-sans text-slate-500 dark:text-slate-400">AST</span>
+                </div>
+                <div>
+                  <span className="text-lg font-semibold text-slate-800 dark:text-slate-200 block">{focusPlayer.liveBox.stl}</span>
+                  <span className="text-[11px] font-sans text-slate-500 dark:text-slate-400">STL</span>
+                </div>
+                <div>
+                  <span className="text-lg font-semibold text-slate-800 dark:text-slate-200 block">{focusPlayer.liveBox.blk}</span>
+                  <span className="text-[11px] font-sans text-slate-500 dark:text-slate-400">BLK</span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Season vs Career Summary Strip (exact match with PlayerDetailModal) */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            {[
+              { label: `${seasonLabel} PPG`, val: focusPlayer.seasonStats.ppg.toFixed(1), sub: `Career ${focusPlayer.careerStats.ppg.toFixed(1)}` },
+              { label: `${seasonLabel} RPG`, val: focusPlayer.seasonStats.rpg.toFixed(1), sub: `Career ${focusPlayer.careerStats.rpg.toFixed(1)}` },
+              { label: `${seasonLabel} APG`, val: focusPlayer.seasonStats.apg.toFixed(1), sub: `Career ${focusPlayer.careerStats.apg.toFixed(1)}` },
+              { label: 'True Shooting', val: `${focusPlayer.seasonStats.tsPct.toFixed(1)}%`, sub: `FG ${focusPlayer.seasonStats.fgPct.toFixed(1)}%` },
+              { label: 'PER', val: focusPlayer.seasonStats.per.toFixed(1), sub: `USG ${focusPlayer.seasonStats.usgPct.toFixed(1)}%` },
+              { label: 'Career Points', val: focusPlayer.careerPointsTotal.toLocaleString(), sub: `High ${focusPlayer.careerHighPts} pts` },
+            ].map((item) => (
+              <div
+                key={item.label}
+                className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-[#0B0F14]/70 p-3"
+              >
+                <p className="text-xs text-slate-500 dark:text-slate-400">{item.label}</p>
+                <p className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
+                  {item.val}
+                </p>
+                <p className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  {item.sub}
+                </p>
+              </div>
+            ))}
+          </div>
+
+          {/* Last 6 Games vs Opponent Team Historical Form (Green/Red Chart + 6-Game Box Score Log) */}
+          <div className="pt-4 border-t border-slate-100 dark:border-white/8 space-y-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+                  Last {last6Games.length || 6} Games vs {activeOpponent} Historical Form
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Dashed line marks {baselineLabel} ({last6Baseline.toFixed(1)})
+                  {last6Games.length > 0 && last6Summary && (
+                    <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                      {' '}
+                      · L{last6Games.length} vs {activeOpponent}: {last6Summary.ppg.toFixed(1)} PPG ·{' '}
+                      {last6Summary.rpg.toFixed(1)} RPG · {last6Summary.apg.toFixed(1)} APG ·{' '}
+                      {last6Summary.fgPct.toFixed(1)}% FG
+                    </span>
+                  )}
+                </p>
+              </div>
+
+              <div role="group" aria-label="Last 6 games metric" className="flex flex-wrap gap-1">
+                {FORM_METRICS.map((m) => (
+                  <button
+                    key={m.key}
+                    type="button"
+                    onClick={() => setFormMetric(m.key)}
+                    aria-pressed={formMetric === m.key}
+                    className={`min-h-[34px] px-2.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                      formMetric === m.key
+                        ? 'bg-slate-900 dark:bg-white text-white dark:text-[#0B0F14]'
+                        : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {last6ChartData.length > 0 ? (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                {/* Left: Green/Red Bar Chart vs Season Average */}
+                <div className="lg:col-span-5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[11px] font-mono text-slate-600 dark:text-slate-400">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span
+                          className="inline-block w-2.5 h-2.5 rounded-xs"
+                          style={{ backgroundColor: aboveBarFill }}
+                          aria-hidden="true"
+                        />
+                        <span className="text-slate-800 dark:text-slate-200 font-semibold">
+                          Above Avg ({last6AboveCount})
+                        </span>
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span
+                          className="inline-block w-2.5 h-2.5 rounded-xs"
+                          style={{ backgroundColor: belowBarFill }}
+                          aria-hidden="true"
+                        />
+                        <span className="text-slate-800 dark:text-slate-200 font-semibold">
+                          Below Avg ({last6BelowCount})
+                        </span>
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span
+                          className="inline-block w-3.5 border-t-2 border-dashed"
+                          style={{ borderColor: avgLineStroke }}
+                          aria-hidden="true"
+                        />
+                        <span>Avg ({last6Baseline.toFixed(1)})</span>
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold" style={{ color: homeTickColor }}>
+                        HOME
+                      </span>
+                      <span className="text-slate-400 dark:text-slate-600">/</span>
+                      <span className="font-semibold" style={{ color: awayTickColor }}>
+                        AWAY
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="h-56 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <ComposedChart data={last6ChartData} margin={{ top: 8, right: 8, left: -12, bottom: 14 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
+                        <XAxis
+                          dataKey="key"
+                          stroke={axisColor}
+                          tickLine={false}
+                          axisLine={false}
+                          interval={0}
+                          height={36}
+                          tick={(tickProps: {
+                            x?: string | number;
+                            y?: string | number;
+                            payload?: { value?: string | number };
+                          }) => {
+                            const { x = 0, y = 0, payload } = tickProps;
+                            const key = payload?.value !== undefined ? String(payload.value) : '';
+                            const pt = key ? last6ChartLookup.get(key) : undefined;
+                            if (!pt) return <g />;
+                            return (
+                              <g transform={`translate(${x},${y})`}>
+                                <text
+                                  x={0}
+                                  y={12}
+                                  textAnchor="middle"
+                                  fill={opponentTickColor}
+                                  fontSize={10}
+                                  fontWeight={600}
+                                  fontFamily="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+                                >
+                                  {pt.opponent}
+                                </text>
+                                <text
+                                  x={0}
+                                  y={25}
+                                  textAnchor="middle"
+                                  fill={pt.home ? homeTickColor : awayTickColor}
+                                  fontSize={8}
+                                  fontWeight={700}
+                                  fontFamily="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+                                >
+                                  {pt.home ? 'HOME' : 'AWAY'}
+                                </text>
+                              </g>
+                            );
+                          }}
+                        />
+                        <YAxis width={34} stroke={axisColor} fontSize={11} tickLine={false} axisLine={false} />
+                        <Tooltip
+                          cursor={{ fill: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.04)' }}
+                          wrapperStyle={{ zIndex: 20 }}
+                          content={({ active, payload }) => {
+                            if (!active || !payload?.length) return null;
+                            const pt = payload[0]?.payload as HistoricalFormPoint | undefined;
+                            if (!pt) return null;
+                            const deltaPrefix = pt.deltaFromAvg >= 0 ? '+' : '';
+                            return (
+                              <div className="rounded-lg border border-slate-200 dark:border-white/12 bg-white dark:bg-[#121821] px-2.5 py-2 shadow-lg text-xs max-w-[200px]">
+                                <div className="flex items-center justify-between gap-2.5">
+                                  <span className="font-semibold text-slate-900 dark:text-white">
+                                    {pt.matchupLabel}
+                                  </span>
+                                  <span
+                                    className="font-mono text-[10px] font-bold uppercase"
+                                    style={{ color: pt.home ? homeTickColor : awayTickColor }}
+                                  >
+                                    {pt.venueLabel}
+                                  </span>
+                                </div>
+                                <p className="mt-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                                  {pt.date} · {pt.result} {pt.score}
+                                </p>
+                                <div className="mt-1.5 pt-1.5 border-t border-slate-100 dark:border-white/10 flex items-baseline justify-between gap-3 font-mono tabular-nums">
+                                  <span className="font-bold text-slate-900 dark:text-white">
+                                    {pt.value} {selectedFormMetricLabel}
+                                  </span>
+                                  <span
+                                    className="font-semibold whitespace-nowrap"
+                                    style={{ color: pt.isAboveAvg ? aboveBarFill : belowBarFill }}
+                                  >
+                                    {deltaPrefix}
+                                    {pt.deltaFromAvg.toFixed(1)}
+                                  </span>
+                                </div>
+                                <p className="mt-0.5 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                                  {baselineLabel}: {pt.baseline.toFixed(1)}
+                                </p>
+                              </div>
+                            );
+                          }}
+                        />
+                        <Bar
+                          dataKey="value"
+                          name={selectedFormMetricLabel}
+                          radius={[4, 4, 0, 0]}
+                          maxBarSize={28}
+                          isAnimationActive={false}
+                        >
+                          {last6ChartData.map((entry) => (
+                            <Cell
+                              key={entry.key}
+                              fill={entry.isAboveAvg ? aboveBarFill : belowBarFill}
+                            />
+                          ))}
+                        </Bar>
+                        <ReferenceLine
+                          y={last6Baseline}
+                          stroke={avgLineStroke}
+                          strokeDasharray="4 4"
+                          strokeWidth={1.75}
+                        />
+                      </ComposedChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+
+                {/* Right: Compact Last 6 Games Box Score Log */}
+                <div className="lg:col-span-7 overflow-x-auto">
+                  <table className="w-full min-w-[500px] text-xs">
+                    <thead>
+                      <tr className="text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-white/10">
+                        <th className="py-2 pr-2 text-left font-medium">Date</th>
+                        <th className="py-2 px-2 text-left font-medium">Matchup</th>
+                        <th className="py-2 px-2 text-left font-medium">Result</th>
+                        <th className="py-2 px-1.5 text-right font-mono font-medium">MIN</th>
+                        <th className="py-2 px-1.5 text-right font-mono font-medium">PTS</th>
+                        <th className="py-2 px-1.5 text-right font-mono font-medium">REB</th>
+                        <th className="py-2 px-1.5 text-right font-mono font-medium">AST</th>
+                        <th className="py-2 px-1.5 text-right font-mono font-medium">STL</th>
+                        <th className="py-2 px-1.5 text-right font-mono font-medium">BLK</th>
+                        <th className="py-2 px-1.5 text-right font-mono font-medium">FG</th>
+                        <th className="py-2 pl-1.5 text-right font-mono font-medium">3PT</th>
+                      </tr>
+                    </thead>
+                    <tbody className="font-mono tabular-nums divide-y divide-slate-100 dark:divide-white/8">
+                      {[...last6Games].reverse().map((g, idx) => (
+                        <tr key={`${g.gameId}-${idx}`}>
+                          <td className="py-2 pr-2 font-sans text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                            {g.date}
+                          </td>
+                          <td className="py-2 px-2 font-sans font-medium text-slate-900 dark:text-slate-200 whitespace-nowrap">
+                            {g.home ? 'vs' : '@'} {g.opponent}
+                          </td>
+                          <td
+                            className={`py-2 px-2 font-sans font-semibold whitespace-nowrap ${
+                              g.result === 'W'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            {g.result} {g.score}
+                          </td>
+                          <td className="py-2 px-1.5 text-right text-slate-600 dark:text-slate-400">{g.min}</td>
+                          <td className="py-2 px-1.5 text-right font-bold text-slate-900 dark:text-white">{g.pts}</td>
+                          <td className="py-2 px-1.5 text-right text-slate-700 dark:text-slate-300">{g.reb}</td>
+                          <td className="py-2 px-1.5 text-right text-slate-700 dark:text-slate-300">{g.ast}</td>
+                          <td className="py-2 px-1.5 text-right text-slate-600 dark:text-slate-400">{g.stl}</td>
+                          <td className="py-2 px-1.5 text-right text-slate-600 dark:text-slate-400">{g.blk}</td>
+                          <td className="py-2 px-1.5 text-right text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                            {g.fgm}-{g.fga}
+                          </td>
+                          <td className="py-2 pl-1.5 text-right text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                            {g.tpm}-{g.tpa}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500 dark:text-slate-400 py-6 text-center">
+                {isSplitLoading || isLoadingHistory
+                  ? `Loading last 6 ESPN games for ${focusPlayer.name} vs ${activeOpponent}...`
+                  : `${focusPlayer.name} has no prior regular-season games logged against ${oppTeamInfo ? `${oppTeamInfo.city} ${oppTeamInfo.name}` : activeOpponent}.`}
+              </p>
             )}
           </div>
         </div>
       </section>
 
-      {/* Selected Players Cards + Matchup Splits Summary */}
-      <section className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-4 sm:p-5 space-y-4">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {playerSummaries.map((item, idx) => {
-            const { player, stats, targetOpponent, split, isOpponentHistory, gamesVsOpponent } = item;
-            const color = SERIES_COLORS[idx % SERIES_COLORS.length];
-            const splitKey = player.espnId && targetOpponent ? `${player.espnId}:${targetOpponent}` : '';
-            const isSplitLoading = Boolean(splitKey && loadingSplitKeys[splitKey]);
-            const ptsDeltaVsSeason = Math.round((stats.ppg - player.seasonStats.ppg) * 10) / 10;
-            const isPrimary = focusPlayer?.id === player.id;
-            const isCounterpartSlot = idx === 1 && !hasCustomComparison && Boolean(focusMatchup);
+      {/* Active Player vs Opponent Team Matchup Summary */}
+      <section className="rounded-xl border border-[#EA580C]/35 bg-white dark:bg-[#121821] p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-mono">
+              <span className="font-bold text-[#EA580C]">
+                {isUsingScheduledMatchup && focusMatchup
+                  ? focusMatchup.status === 'live'
+                    ? `LIVE MATCHUP · ${focusMatchup.clockOrTime}`
+                    : `NEXT UPCOMING GAME · ${focusMatchup.clockOrTime}`
+                  : isLoadingMatchup && !customOpponent
+                    ? 'LOADING NEXT MATCHUP...'
+                    : 'HISTORICAL TEAM SCOUT'}
+              </span>
+              <span aria-hidden="true" className="text-slate-400">·</span>
+              <span className="text-slate-600 dark:text-slate-300 font-semibold">
+                {isSplitLoading
+                  ? `Syncing ESPN splits vs ${activeOpponent}...`
+                  : hasHistory
+                    ? `${activeSplit!.gamesPlayed} GP vs ${activeOpponent} (${activeSplit!.seasonsSpan})`
+                    : `0 prior games logged vs ${activeOpponent}`}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white leading-none">
+                {focusPlayer.name}
+              </span>
+              <span className="font-mono text-base sm:text-lg font-bold text-[#EA580C] px-0.5">
+                {isUsingScheduledMatchup && focusMatchup ? (focusMatchup.home ? 'vs' : '@') : 'vs'}
+              </span>
+              <div className="inline-flex items-center gap-2 min-w-0">
+                <span
+                  className="w-7 h-7 rounded-md flex items-center justify-center font-mono text-[11px] font-bold text-white shrink-0"
+                  style={{ backgroundColor: oppTeamInfo?.primaryColor ?? '#334155' }}
+                >
+                  {activeOpponent}
+                </span>
+                <span className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white leading-none">
+                  {oppTeamInfo ? `${oppTeamInfo.city} ${oppTeamInfo.name}` : activeOpponent}
+                </span>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {isUsingScheduledMatchup && focusMatchup
+                ? `${playerTeamInfo ? `${playerTeamInfo.city} ${playerTeamInfo.name}` : focusPlayer.team} (${focusMatchup.home ? 'Home' : 'Away'}) · ${focusMatchup.arena} · ${focusMatchup.broadcast}`
+                : `Scouting ${focusPlayer.name}'s multi-season ESPN splits against ${oppTeamInfo ? `${oppTeamInfo.city} ${oppTeamInfo.name}` : activeOpponent}.`}
+              {isUsingScheduledMatchup &&
+              focusMatchup?.status === 'live' &&
+              focusMatchup.teamScore !== undefined &&
+              focusMatchup.opponentScore !== undefined
+                ? ` · Live ${focusMatchup.team} ${focusMatchup.teamScore}–${focusMatchup.opponentScore} ${activeOpponent}`
+                : ''}
+            </p>
+          </div>
+        </div>
+
+        {/* 4-Column Player vs Opponent Team Summary KPI Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-4 border-t border-slate-100 dark:border-white/8">
+          {[
+            { title: `PPG vs ${activeOpponent}`, row: ptsRow, unit: '' },
+            { title: `RPG vs ${activeOpponent}`, row: rebRow, unit: '' },
+            { title: `APG vs ${activeOpponent}`, row: astRow, unit: '' },
+            { title: `TS% vs ${activeOpponent}`, row: tsRow, unit: '%' },
+          ].map((kpi) => {
+            const val = kpi.row?.vsTeam;
+            const delta = kpi.row?.delta ?? null;
+            const fav = kpi.row?.isFavorable;
+            const baseVal = kpi.row?.baselineAvg ?? 0;
 
             return (
               <div
-                key={player.id}
-                className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-[#0B0F14]/70 p-3.5 flex flex-col justify-between gap-3"
+                key={kpi.title}
+                className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-[#0B0F14]/70 p-3.5"
               >
-                <div className="space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span
-                        className="w-1.5 h-10 rounded-xs shrink-0"
-                        style={{ backgroundColor: color }}
-                        aria-hidden="true"
-                      />
-                      <PlayerAvatar
-                        team={player.team}
-                        jersey={player.jersey}
-                        name={player.name}
-                        headshotUrl={player.headshotUrl}
-                        size="sm"
-                      />
-                      <div className="min-w-0">
-                        <button
-                          type="button"
-                          onClick={() => onSelectPlayerDetail(player)}
-                          className="text-sm font-semibold text-slate-900 dark:text-white hover:text-[#EA580C] truncate block text-left"
-                        >
-                          {player.name}
-                        </button>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">
-                          {player.team} · {player.position} · #{player.jersey}
-                        </p>
-                      </div>
-                    </div>
-
-                    {selectedPlayers.length > 2 && (
-                      <button
-                        type="button"
-                        aria-label={`Remove ${player.name} from comparison`}
-                        onClick={() => handleRemovePlayer(player.id)}
-                        className="min-w-[36px] min-h-[36px] -mr-1.5 -mt-1.5 inline-flex items-center justify-center rounded-md text-slate-400 hover:text-rose-500 transition-colors"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Role + Historical vs Opponent Context */}
-                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
-                    <span className="font-semibold text-slate-700 dark:text-slate-300 truncate">
-                      {isPrimary
-                        ? `Last Selected · vs ${targetOpponent}`
-                        : isCounterpartSlot
-                          ? focusPlayer && focusPlayer.position === player.position
-                            ? `Same Pos (${player.position}) · vs ${targetOpponent}`
-                            : `Matchup (${player.position}) · vs ${targetOpponent}`
-                          : `vs ${targetOpponent}`}
-                    </span>
-                    {scope === 'vsMatchup' && (
-                      <span className="text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                        {isSplitLoading
-                          ? 'Syncing...'
-                          : isOpponentHistory
-                            ? `${gamesVsOpponent} GP`
-                            : 'Season Avg'}
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Quick swap for opposing team counterpart */}
-                  {idx === 1 && opponentRosterOptions.length > 1 && (
-                    <select
-                      aria-label={`Swap ${focusMatchup?.opponent ?? 'opponent'} player`}
-                      value={player.id}
-                      onChange={(e) => handleSwapCounterpart(e.target.value)}
-                      className="w-full min-h-[32px] px-2 rounded-md border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] text-[11px] text-slate-700 dark:text-slate-300 focus:outline-none focus:border-[#EA580C]"
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  {kpi.title}
+                </p>
+                <div className="mt-1 flex items-baseline justify-between gap-2 font-mono tabular-nums">
+                  <span className="text-xl font-bold text-slate-900 dark:text-white">
+                    {isSplitLoading && !hasHistory
+                      ? '…'
+                      : val !== null && val !== undefined
+                        ? `${val.toFixed(1)}${kpi.unit}`
+                        : '—'}
+                  </span>
+                  {delta !== null && (
+                    <span
+                      className={`text-xs font-semibold ${
+                        fav
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }`}
                     >
-                      {opponentRosterOptions.map((op) => (
-                        <option key={op.id} value={op.id}>
-                          Swap {op.team}: {op.name} ({op.position} · {op.seasonStats.ppg.toFixed(1)} PPG)
-                        </option>
-                      ))}
-                    </select>
+                      {formatSignedDelta(delta, kpi.unit)}
+                    </span>
                   )}
                 </div>
-
-                <div className="space-y-1.5 pt-2 border-t border-slate-200/70 dark:border-white/8">
-                  <div className="flex items-center justify-between text-xs font-mono tabular-nums">
-                    <span className="font-bold text-slate-900 dark:text-white">
-                      {stats.ppg.toFixed(1)} PTS
-                    </span>
-                    <span className="text-slate-600 dark:text-slate-300">
-                      {stats.rpg.toFixed(1)} REB
-                    </span>
-                    <span className="text-slate-600 dark:text-slate-300">
-                      {stats.apg.toFixed(1)} AST
-                    </span>
-                  </div>
-
-                  {scope === 'vsMatchup' && (
-                    <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
-                      <span className="text-slate-500 dark:text-slate-400 truncate">
-                        {isOpponentHistory && split
-                          ? split.seasonsSpan
-                          : `0 career GP vs ${targetOpponent}`}
-                      </span>
-                      {isOpponentHistory && (
-                        <span
-                          className={`font-semibold whitespace-nowrap ${
-                            ptsDeltaVsSeason >= 0
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-rose-600 dark:text-rose-400'
-                          }`}
-                        >
-                          {ptsDeltaVsSeason >= 0 ? '+' : ''}
-                          {ptsDeltaVsSeason.toFixed(1)} vs avg
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
+                <p className="mt-1 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  {baselineLabel}: {baseVal.toFixed(1)}
+                  {kpi.unit}
+                </p>
               </div>
             );
           })}
-
-          {selectedPlayers.length < 4 && (
-            <div className="rounded-lg border border-dashed border-slate-300 dark:border-white/15 p-3.5 flex flex-col justify-center gap-2">
-              <label htmlFor="add-compare-player" className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Add player to matchup ({selectedPlayers.length}/4)
-              </label>
-              <input
-                type="search"
-                aria-label="Filter players to add"
-                value={pickerSearch}
-                onChange={(e) => setPickerSearch(e.target.value)}
-                placeholder="Filter by name or team..."
-                className="w-full min-h-[34px] px-2.5 rounded-md border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0F14] text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#EA580C]"
-              />
-              <div className="flex items-center gap-2">
-                <select
-                  id="add-compare-player"
-                  value={pickerValue}
-                  onChange={(e) => setPickerValue(e.target.value)}
-                  className="flex-1 min-w-0 min-h-[40px] px-2.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0F14] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#EA580C]"
-                >
-                  <option value="">Select NBA player...</option>
-                  {availableToAdd.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.team} · {p.position})
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={handleAddPlayer}
-                  disabled={!pickerValue}
-                  aria-label="Add selected player to comparison"
-                  className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg bg-[#EA580C] text-white hover:bg-[#DC4F08] disabled:opacity-40 transition-colors shrink-0"
-                >
-                  <Plus className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          )}
         </div>
       </section>
 
-      {/* Hero Charts Split: Historical Avg vs Opponent Bar/Trend + Impact Radar */}
+      {/* Primary Visuals: Historical vs Opponent Averages/Trend + Impact Radar */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Main Historical Matchup Chart */}
-        <section className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <section className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-5 flex flex-col">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <div>
-              <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-                {scope === 'vsMatchup'
-                  ? chartMode === 'bars'
-                    ? 'Historical Avg vs Matchup Opponent'
-                    : 'Season-by-Season History vs Opponent'
-                  : chartMode === 'bars'
-                    ? `Head-to-Head Output (${scopes.find((s) => s.id === scope)?.label})`
-                    : 'Multi-Season Career Trajectory'}
+              <h2 className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+                {chartMode === 'bars'
+                  ? `${playerLastName} vs ${activeOpponent} — Historical Averages`
+                  : `${playerLastName} vs ${activeOpponent} — Season-by-Season`}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {isAnySplitLoading || isLoadingHistory
-                  ? 'Syncing live multi-season ESPN opponent splits...'
-                  : scope === 'vsMatchup'
-                    ? playerSummaries
-                        .map(
-                          (item) =>
-                            `${item.player.name.split(' ').slice(-1)[0]} vs ${item.targetOpponent} (${item.isOpponentHistory ? `${item.gamesVsOpponent} GP` : 'Season Avg'})`
-                        )
-                        .join(' · ')
-                    : `${METRIC_LABELS[trendMetric]} across recent NBA seasons`}
+                {isSplitLoading || isLoadingHistory
+                  ? `Syncing ESPN splits vs ${activeOpponent}...`
+                  : hasHistory
+                    ? `${activeSplit!.gamesPlayed} GP (${activeSplit!.seasonsSpan}) compared against ${baselineLabel}`
+                    : `No multi-season games on file vs ${activeOpponent} yet`}
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <div
                 role="group"
-                aria-label="Chart display mode"
-                className="inline-flex rounded-md bg-slate-100 dark:bg-white/5 p-0.5"
+                aria-label="Chart mode"
+                className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10"
               >
                 <button
                   type="button"
                   onClick={() => setChartMode('bars')}
                   aria-pressed={chartMode === 'bars'}
-                  className={`min-h-[32px] px-2.5 text-xs font-semibold rounded transition-colors whitespace-nowrap ${
+                  className={`min-h-[34px] px-2.5 text-xs font-semibold rounded-md transition-colors ${
                     chartMode === 'bars'
                       ? 'bg-[#EA580C] text-white'
                       : 'text-slate-600 dark:text-slate-300'
                   }`}
                 >
-                  Averages
+                  vs Baseline
                 </button>
                 <button
                   type="button"
                   onClick={() => setChartMode('trend')}
                   aria-pressed={chartMode === 'trend'}
-                  className={`min-h-[32px] px-2.5 text-xs font-semibold rounded transition-colors whitespace-nowrap ${
+                  className={`min-h-[34px] px-2.5 text-xs font-semibold rounded-md transition-colors ${
                     chartMode === 'trend'
                       ? 'bg-[#EA580C] text-white'
                       : 'text-slate-600 dark:text-slate-300'
@@ -856,319 +1004,413 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                   By Season
                 </button>
               </div>
+
+              {chartMode === 'trend' && (
+                <>
+                  <label htmlFor="trend-metric-select" className="sr-only">
+                    Select trend metric
+                  </label>
+                  <select
+                    id="trend-metric-select"
+                    value={trendMetric}
+                    onChange={(e) => setTrendMetric(e.target.value as TrendMetricKey)}
+                    className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0F14] text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#EA580C]"
+                  >
+                    {COMPARE_METRICS.map((m) => (
+                      <option key={m} value={m}>
+                        {METRIC_LABELS[m]}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
             </div>
           </div>
 
-          {chartMode === 'trend' && (
-            <div role="group" aria-label="Trajectory metric" className="flex flex-wrap gap-1">
-              {COMPARE_METRICS.map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => setTrendMetric(m)}
-                  aria-pressed={trendMetric === m}
-                  className={`min-h-[32px] px-2.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                    trendMetric === m
-                      ? 'bg-slate-900 dark:bg-white text-white dark:text-[#0B0F14]'
-                      : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  {m === 'tsPct' ? 'TS%' : m === 'threePct' ? '3P%' : m.toUpperCase()}
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className="h-72 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              {chartMode === 'bars' ? (
-                <BarChart data={countingBarData} margin={{ top: 10, right: 16, left: -12, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
-                  <XAxis dataKey="metric" stroke={axisColor} fontSize={12} tickLine={false} axisLine={false} />
-                  <YAxis stroke={axisColor} fontSize={12} tickLine={false} axisLine={false} />
-                  <Tooltip contentStyle={tooltipStyle} />
-                  <Legend wrapperStyle={{ fontSize: '12px' }} />
-                  {playerSummaries.map((item, idx) => (
+          <div className="h-[310px] w-full">
+            {chartMode === 'bars' ? (
+              hasHistory ? (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={barChartData}
+                    margin={{ top: 10, right: 16, left: -12, bottom: 4 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
+                    <XAxis
+                      dataKey="metric"
+                      tick={{ fill: axisColor, fontSize: 12 }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      tick={{ fill: axisColor, fontSize: 12 }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <Tooltip contentStyle={tooltipStyle} />
+                    <Legend wrapperStyle={{ fontSize: '12px' }} />
                     <Bar
-                      key={item.player.id}
-                      dataKey={item.player.id}
-                      name={
-                        scope === 'vsMatchup'
-                          ? `${item.player.name.split(' ').slice(-1)[0]} vs ${item.targetOpponent}`
-                          : item.player.name
-                      }
-                      fill={SERIES_COLORS[idx % SERIES_COLORS.length]}
+                      dataKey="vsTeam"
+                      name={`${playerLastName} vs ${activeOpponent}`}
+                      fill="#EA580C"
                       radius={[4, 4, 0, 0]}
-                      maxBarSize={36}
+                      maxBarSize={38}
                       isAnimationActive={false}
                     />
-                  ))}
-                </BarChart>
+                    <Bar
+                      dataKey="baseline"
+                      name={baselineLabel}
+                      fill="#3B82F6"
+                      radius={[4, 4, 0, 0]}
+                      maxBarSize={38}
+                      isAnimationActive={false}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
               ) : (
-                <LineChart data={trajectoryData} margin={{ top: 10, right: 16, left: -12, bottom: 0 }}>
+                <div className="h-full flex items-center justify-center text-sm text-slate-500 dark:text-slate-400 text-center px-4">
+                  {isSplitLoading
+                    ? `Loading historical splits vs ${activeOpponent}...`
+                    : `${focusPlayer.name} has no prior regular-season games logged against ${oppTeamInfo ? `${oppTeamInfo.city} ${oppTeamInfo.name}` : activeOpponent} in the last 5 seasons.`}
+                </div>
+              )
+            ) : seasonTrendData.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart
+                  data={seasonTrendData}
+                  margin={{ top: 10, right: 18, left: -12, bottom: 4 }}
+                >
                   <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
-                  <XAxis dataKey="season" stroke={axisColor} fontSize={12} tickLine={false} axisLine={false} />
-                  <YAxis stroke={axisColor} fontSize={12} tickLine={false} axisLine={false} />
+                  <XAxis
+                    dataKey="season"
+                    tick={{ fill: axisColor, fontSize: 12 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    tick={{ fill: axisColor, fontSize: 12 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
                   <Tooltip contentStyle={tooltipStyle} />
                   <Legend wrapperStyle={{ fontSize: '12px' }} />
-                  {playerSummaries.map((item, idx) => (
-                    <Line
-                      key={item.player.id}
-                      type="monotone"
-                      dataKey={item.player.id}
-                      name={
-                        scope === 'vsMatchup'
-                          ? `${item.player.name.split(' ').slice(-1)[0]} vs ${item.targetOpponent}`
-                          : item.player.name
-                      }
-                      stroke={SERIES_COLORS[idx % SERIES_COLORS.length]}
-                      strokeWidth={2.5}
-                      dot={{ r: 4 }}
-                      activeDot={{ r: 6 }}
-                      connectNulls
-                      isAnimationActive={false}
-                    />
-                  ))}
+                  <ReferenceLine
+                    y={baselineMetricRefValue}
+                    stroke="#3B82F6"
+                    strokeDasharray="4 4"
+                    label={{
+                      value: `${baselineLabel}: ${baselineMetricRefValue.toFixed(1)}`,
+                      position: 'insideTopRight',
+                      fill: '#3B82F6',
+                      fontSize: 11,
+                    }}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="value"
+                    name={`${METRIC_LABELS[trendMetric]} vs ${activeOpponent}`}
+                    stroke="#EA580C"
+                    strokeWidth={2.5}
+                    dot={{ r: 4, fill: '#EA580C' }}
+                    activeDot={{ r: 6 }}
+                    isAnimationActive={false}
+                  />
                 </LineChart>
-              )}
-            </ResponsiveContainer>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full flex items-center justify-center text-sm text-slate-500 dark:text-slate-400 text-center px-4">
+                {isSplitLoading
+                  ? `Loading season-by-season splits vs ${activeOpponent}...`
+                  : `No multi-season history available vs ${activeOpponent}.`}
+              </div>
+            )}
           </div>
         </section>
 
-        {/* 6-Axis Skill Radar */}
-        <section className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-5 space-y-3">
-          <div>
-            <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-              {scope === 'vsMatchup' ? 'Matchup Impact Radar' : 'Impact Profile Radar'}
+        <section className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-5 flex flex-col">
+          <div className="mb-3">
+            <h2 className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+              Matchup Profile Radar
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Normalized 0–100 rating ({scopes.find((s) => s.id === scope)?.label})
+              {hasHistory
+                ? `Normalized 0–100 rating · vs ${activeOpponent} overlaid on ${baselineLabel}`
+                : `Normalized 0–100 rating · ${baselineLabel} profile`}
             </p>
           </div>
 
-          <div className="h-72 w-full">
+          <div className="h-[310px] w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <RadarChart data={radarData} cx="50%" cy="50%" outerRadius="74%">
+              <RadarChart cx="50%" cy="50%" outerRadius="74%" data={radarData}>
                 <PolarGrid stroke={gridStroke} />
-                <PolarAngleAxis dataKey="axis" tick={{ fill: axisColor, fontSize: 12 }} />
-                <PolarRadiusAxis angle={30} domain={[0, 100]} tick={false} axisLine={false} />
+                <PolarAngleAxis dataKey="axis" tick={{ fill: axisColor, fontSize: 11 }} />
+                <PolarRadiusAxis domain={[0, 100]} tick={false} axisLine={false} />
                 <Tooltip contentStyle={tooltipStyle} />
-                {playerSummaries.map((item, idx) => (
+                <Legend wrapperStyle={{ fontSize: '12px' }} />
+                <Radar
+                  name={baselineLabel}
+                  dataKey="baseline"
+                  stroke="#3B82F6"
+                  fill="#3B82F6"
+                  fillOpacity={0.14}
+                  strokeWidth={2}
+                  isAnimationActive={false}
+                />
+                {hasHistory && (
                   <Radar
-                    key={item.player.id}
-                    name={
-                      scope === 'vsMatchup'
-                        ? `${item.player.name.split(' ').slice(-1)[0]} vs ${item.targetOpponent}`
-                        : item.player.name
-                    }
-                    dataKey={item.player.id}
-                    stroke={SERIES_COLORS[idx % SERIES_COLORS.length]}
-                    fill={SERIES_COLORS[idx % SERIES_COLORS.length]}
-                    fillOpacity={0.18}
-                    strokeWidth={2}
+                    name={`${playerLastName} vs ${activeOpponent}`}
+                    dataKey="vsTeam"
+                    stroke="#EA580C"
+                    fill="#EA580C"
+                    fillOpacity={0.24}
+                    strokeWidth={2.5}
                     isAnimationActive={false}
                   />
-                ))}
-                <Legend wrapperStyle={{ fontSize: '12px' }} />
+                )}
               </RadarChart>
             </ResponsiveContainer>
           </div>
         </section>
       </div>
 
-      {/* Head-to-Head Matrix + Saved Presets Split */}
+      {/* Statistical Breakdown vs Opponent (Compact Left) + Season History, Recent Meetings & Saved Matchups (Right) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Head-to-Head Matchup Stat Breakdown */}
-        <section className="lg:col-span-8 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] overflow-hidden">
-          <div className="p-5 border-b border-slate-200 dark:border-white/10">
-            <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-              {scope === 'vsMatchup'
-                ? 'Head-to-Head Historical Averages vs Opponent'
-                : 'Head-to-Head Stat Breakdown'}
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {scope === 'vsMatchup'
-                ? 'Category leader highlighted in orange · Season baseline shown underneath each split'
-                : 'Category leader highlighted in orange for each metric'}
-            </p>
+        {/* Compact 5-Column Player vs Team Breakdown Table */}
+        <section className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] overflow-hidden">
+          <div className="px-4 py-3.5 border-b border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+                {focusPlayer.name} vs {oppTeamInfo ? `${oppTeamInfo.city} ${oppTeamInfo.name}` : activeOpponent}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Historical averages vs {activeOpponent} compared to baselines.
+              </p>
+            </div>
+            {hasHistory && (
+              <span className="font-mono text-xs font-semibold text-[#EA580C] tabular-nums">
+                {activeSplit!.gamesPlayed} GP · {activeSplit!.seasonsSpan}
+              </span>
+            )}
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+            <table className="w-full text-xs">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-white/10 text-xs text-slate-500 dark:text-slate-400">
-                  <th className="py-3 pl-5 pr-3 text-left font-medium">Category</th>
-                  {playerSummaries.map((item, idx) => (
-                    <th
-                      key={item.player.id}
-                      className="py-3 px-4 text-right font-semibold text-slate-900 dark:text-slate-100"
-                    >
-                      <div className="inline-flex items-center justify-end gap-1.5">
-                        <span
-                          className="inline-block w-2 h-2 rounded-xs shrink-0"
-                          style={{ backgroundColor: SERIES_COLORS[idx % SERIES_COLORS.length] }}
-                          aria-hidden="true"
-                        />
-                        <span>{item.player.name.split(' ').slice(-1)[0]}</span>
-                      </div>
-                      {scope === 'vsMatchup' && (
-                        <div className="text-[10px] font-mono font-normal text-slate-500 dark:text-slate-400">
-                          vs {item.targetOpponent} ({item.isOpponentHistory ? `${item.gamesVsOpponent} GP` : 'Season'})
-                        </div>
-                      )}
-                    </th>
-                  ))}
+                  <th className="py-2.5 pl-4 pr-2 text-left font-medium">Category</th>
+                  <th className="py-2.5 px-2 text-right font-semibold text-[#EA580C] whitespace-nowrap">
+                    vs {activeOpponent}
+                  </th>
+                  <th className="py-2.5 px-2 text-right font-medium whitespace-nowrap">
+                    {seasonLabel}
+                  </th>
+                  <th className="py-2.5 px-2 text-right font-medium whitespace-nowrap">
+                    Career
+                  </th>
+                  <th className="py-2.5 pl-2 pr-4 text-right font-medium whitespace-nowrap">
+                    Diff
+                  </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-white/8 font-mono tabular-nums">
-                {scope === 'vsMatchup' && (
-                  <tr className="bg-slate-50/70 dark:bg-white/[0.02]">
-                    <td className="py-2.5 pl-5 pr-3 font-sans text-xs font-medium text-slate-600 dark:text-slate-400">
-                      Career Sample vs Opp
+              <tbody className="divide-y divide-slate-100 dark:divide-white/8">
+                {comparisonRows.map((row) => (
+                  <tr key={row.key}>
+                    <td className="py-2.5 pl-4 pr-2 text-slate-700 dark:text-slate-300 font-medium whitespace-nowrap">
+                      {row.label}
                     </td>
-                    {playerSummaries.map((item) => (
-                      <td
-                        key={item.player.id}
-                        className="py-2.5 px-4 text-right text-xs text-slate-600 dark:text-slate-300"
-                      >
-                        {item.isOpponentHistory ? `${item.gamesVsOpponent} GP` : '0 GP (Season)'}
-                      </td>
-                    ))}
+                    <td className="py-2.5 px-2 text-right font-mono font-bold tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+                      {row.vsTeam !== null ? `${row.vsTeam.toFixed(1)}${row.unit}` : '—'}
+                    </td>
+                    <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                      {row.seasonAvg.toFixed(1)}
+                      {row.unit}
+                    </td>
+                    <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                      {row.careerAvg.toFixed(1)}
+                      {row.unit}
+                    </td>
+                    <td
+                      className={`py-2.5 pl-2 pr-4 text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
+                        row.delta === null
+                          ? 'text-slate-400'
+                          : row.isFavorable
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      {formatSignedDelta(row.delta, row.unit)}
+                    </td>
                   </tr>
-                )}
-                {statRows.map((row) => {
-                  const bestVal = row.higherBetter
-                    ? Math.max(...row.values.map((v) => v.value))
-                    : Math.min(...row.values.map((v) => v.value));
-
-                  return (
-                    <tr key={row.label} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
-                      <td className="py-3 pl-5 pr-3 font-sans text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-300">
-                        {row.label}
-                      </td>
-                      {row.values.map((item) => {
-                        const isBest = item.value === bestVal;
-                        return (
-                          <td
-                            key={item.playerId}
-                            className={`py-3 px-4 text-right text-xs sm:text-sm ${
-                              isBest
-                                ? 'font-bold text-[#EA580C]'
-                                : 'text-slate-700 dark:text-slate-300'
-                            }`}
-                          >
-                            <div>
-                              {item.value.toFixed(1)}
-                              {row.unit}
-                            </div>
-                            {scope === 'vsMatchup' && item.seasonBaseline !== undefined && (
-                              <div className="text-[10px] font-normal text-slate-400 dark:text-slate-500">
-                                avg {item.seasonBaseline.toFixed(1)}
-                                {row.unit}
-                              </div>
-                            )}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  );
-                })}
+                ))}
               </tbody>
             </table>
           </div>
         </section>
 
-        {/* Save & Load Custom Comparison Presets */}
-        <section className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-5 space-y-5">
-          <div>
-            <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-              Saved Comparisons
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {isSignedIn
-                ? 'Synced securely to your cloud account'
-                : 'Saved locally · Sign in to sync across devices'}
-            </p>
-          </div>
+        {/* Season-by-Season History + Recent Meetings + Saved Matchups */}
+        <div className="lg:col-span-7 space-y-6">
+          {/* Season-by-Season Breakdown vs Opponent */}
+          {activeSplit && activeSplit.bySeason.length > 0 && (
+            <section className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] overflow-hidden">
+              <div className="px-4 py-3.5 border-b border-slate-200 dark:border-white/10">
+                <h2 className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+                  Season-by-Season History vs {activeOpponent}
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Annual ESPN matchup splits for {focusPlayer.name} against {oppTeamInfo ? `${oppTeamInfo.city} ${oppTeamInfo.name}` : activeOpponent}.
+                </p>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-white/10 text-xs text-slate-500 dark:text-slate-400">
+                      <th className="py-2.5 pl-4 pr-2 text-left font-medium">Season</th>
+                      <th className="py-2.5 px-2 text-right font-medium">GP</th>
+                      <th className="py-2.5 px-2 text-right font-medium">MPG</th>
+                      <th className="py-2.5 px-2 text-right font-medium">PPG</th>
+                      <th className="py-2.5 px-2 text-right font-medium">RPG</th>
+                      <th className="py-2.5 px-2 text-right font-medium">APG</th>
+                      <th className="py-2.5 px-2 text-right font-medium">FG%</th>
+                      <th className="py-2.5 px-2 text-right font-medium">3P%</th>
+                      <th className="py-2.5 pl-2 pr-4 text-right font-medium">TS%</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-white/8 font-mono tabular-nums">
+                    {[...activeSplit.bySeason].reverse().map((entry) => (
+                      <tr key={entry.season}>
+                        <td className="py-2.5 pl-4 pr-2 font-sans font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                          {entry.season}
+                        </td>
+                        <td className="py-2.5 px-2 text-right text-slate-600 dark:text-slate-300">
+                          {entry.gp}
+                        </td>
+                        <td className="py-2.5 px-2 text-right text-slate-600 dark:text-slate-300">
+                          {entry.mpg.toFixed(1)}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-bold text-[#EA580C]">
+                          {entry.ppg.toFixed(1)}
+                        </td>
+                        <td className="py-2.5 px-2 text-right text-slate-700 dark:text-slate-200">
+                          {entry.rpg.toFixed(1)}
+                        </td>
+                        <td className="py-2.5 px-2 text-right text-slate-700 dark:text-slate-200">
+                          {entry.apg.toFixed(1)}
+                        </td>
+                        <td className="py-2.5 px-2 text-right text-slate-600 dark:text-slate-300">
+                          {entry.fgPct.toFixed(1)}%
+                        </td>
+                        <td className="py-2.5 px-2 text-right text-slate-600 dark:text-slate-300">
+                          {entry.threePct.toFixed(1)}%
+                        </td>
+                        <td className="py-2.5 pl-2 pr-4 text-right text-slate-700 dark:text-slate-200">
+                          {entry.tsPct.toFixed(1)}%
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
 
-          <form onSubmit={handleSaveSubmit} className="space-y-2.5">
-            <label htmlFor="comparison-preset-name" className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-              Save current matchup
-            </label>
-            <div className="flex gap-2">
-              <input
-                id="comparison-preset-name"
-                type="text"
-                maxLength={80}
-                value={presetName}
-                onChange={(e) => {
-                  setPresetName(e.target.value);
-                  if (saveError) setSaveError('');
-                }}
-                placeholder="e.g. LAL vs UTA PG Duel"
-                className="flex-1 min-w-0 min-h-[44px] px-3 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0F14] text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#EA580C]"
-              />
-              <button
-                type="submit"
-                className="min-h-[44px] px-4 rounded-lg bg-[#EA580C] text-white text-sm font-semibold hover:bg-[#DC4F08] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              >
-                <Bookmark className="w-4 h-4" aria-hidden="true" />
-                Save
-              </button>
+          {/* Saved Matchup Presets */}
+          <section className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-4 sm:p-5 space-y-4">
+            <div>
+              <h2 className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+                Saved Matchups
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {isSignedIn
+                  ? 'Synced to your Firebase cloud profile'
+                  : 'Saved locally · Sign in to sync across devices'}
+              </p>
             </div>
-            {saveError && (
-              <p role="alert" className="text-xs font-medium text-rose-600 dark:text-rose-400">
-                {saveError}
-              </p>
-            )}
-          </form>
 
-          <div className="divide-y divide-slate-100 dark:divide-white/8 border-t border-slate-100 dark:border-white/8">
-            {savedComparisons.length === 0 ? (
-              <p className="py-4 text-xs text-slate-500 dark:text-slate-400">
-                No saved comparisons yet. Name and save any matchup above.
-              </p>
-            ) : (
-              savedComparisons.map((preset) => {
-                const presetPlayers = preset.playerIds
-                  .map((id) => players.find((p) => p.id === id))
-                  .filter((p): p is NBAPlayer => Boolean(p));
+            <form onSubmit={handleSave} className="space-y-2">
+              <label
+                htmlFor="preset-name"
+                className="text-xs font-medium text-slate-600 dark:text-slate-300 block"
+              >
+                Save current player vs team scout
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="preset-name"
+                  type="text"
+                  value={presetName}
+                  onChange={(e) => {
+                    setPresetName(e.target.value);
+                    if (saveError) setSaveError('');
+                  }}
+                  placeholder={`e.g. ${playerLastName} vs ${activeOpponent}`}
+                  maxLength={80}
+                  className="flex-1 min-h-[42px] px-3 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0F14] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#EA580C]"
+                />
+                <button
+                  type="submit"
+                  className="min-h-[42px] px-3.5 rounded-lg bg-[#EA580C] text-white text-xs font-semibold hover:bg-[#DC4F08] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
+                  Save
+                </button>
+              </div>
+              {saveError && (
+                <p role="alert" className="text-xs text-rose-500">
+                  {saveError}
+                </p>
+              )}
+            </form>
 
-                return (
-                  <div
-                    key={preset.id}
-                    className="py-3.5 flex items-center justify-between gap-2"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onChangeSelectedIds(preset.playerIds);
-                        setScope(preset.statScope);
-                      }}
-                      className="text-left min-w-0 flex-1 group"
+            <div className="divide-y divide-slate-100 dark:divide-white/8">
+              {savedComparisons.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
+                  No saved matchups yet. Bookmark any player vs opponent split for instant lookup.
+                </p>
+              ) : (
+                savedComparisons.map((preset) => {
+                  const p1 = players.find((p) => p.id === preset.playerIds[0]);
+                  const rawSecond = preset.playerIds[1] ?? '';
+                  const oppLabel = rawSecond.startsWith('team-')
+                    ? rawSecond.slice(5)
+                    : players.find((p) => p.id === rawSecond)?.team ?? '';
+                  const summaryLine = p1
+                    ? oppLabel
+                      ? `${p1.name} vs ${oppLabel}`
+                      : p1.name
+                    : preset.playerIds.join(' vs ');
+
+                  return (
+                    <div
+                      key={preset.id}
+                      className="py-2.5 flex items-center justify-between gap-2"
                     >
-                      <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 group-hover:text-[#EA580C] transition-colors truncate">
-                        {preset.name}
-                      </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                        {presetPlayers.map((p) => p.name.split(' ').slice(-1)[0]).join(' vs ')} · {preset.updatedAt}
-                      </p>
-                    </button>
-
-                    <button
-                      type="button"
-                      aria-label={`Delete saved comparison ${preset.name}`}
-                      onClick={() => onDeleteComparison(preset.id)}
-                      className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-500 transition-colors shrink-0"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </section>
+                      <button
+                        type="button"
+                        onClick={() => handleLoadPreset(preset)}
+                        className="text-left min-w-0 flex-1 group"
+                      >
+                        <p className="text-xs font-semibold text-slate-900 dark:text-white group-hover:text-[#EA580C] truncate">
+                          {preset.name}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          {summaryLine} · {preset.updatedAt}
+                        </p>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Delete saved matchup ${preset.name}`}
+                        onClick={() => onDeleteComparison(preset.id)}
+                        className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-md text-slate-400 hover:text-rose-500 transition-colors shrink-0"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </section>
+        </div>
       </div>
     </div>
   );

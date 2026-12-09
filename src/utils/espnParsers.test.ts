@@ -2,12 +2,15 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   computeTrueShootingPct,
+  filterScoreboardEventsForDate,
+  formatNbaEasternDateParam,
   normalizeEspnPosition,
   normalizeEspnTeamCode,
   parseEspnAthleteGameLog,
   parseEspnAthleteStats,
   parseEspnByAthleteResponse,
   parseEspnGameSummary,
+  parseEspnOpponentGameLogs,
   parseEspnOpponentSplits,
   parseEspnScoreboardEvents,
   parseEspnTeamNextMatchup,
@@ -415,5 +418,103 @@ describe('ESPN NBA API Parsers', () => {
     assert.equal(split.threePct, 50.0);
     assert.equal(split.seasonsSpan, '2025-26 – 2026-27');
     assert.equal(split.bySeason.length, 2);
+  });
+
+  it('excludes yesterday games while preserving today games including late-night ET tipoffs', () => {
+    // 2026-12-08T22:00Z is 5:00 PM EST on Dec 8
+    assert.equal(formatNbaEasternDateParam(new Date('2026-12-08T22:00:00Z')), '20261208');
+    // 2026-12-09T03:00Z is 10:00 PM EST on Dec 8 (still Dec 8 in NBA Eastern time!)
+    assert.equal(formatNbaEasternDateParam(new Date('2026-12-09T03:00:00Z')), '20261208');
+    // 2026-12-08T02:00Z is 9:00 PM EST on Dec 7 (yesterday!)
+    assert.equal(formatNbaEasternDateParam(new Date('2026-12-08T02:00:00Z')), '20261207');
+
+    const filtered = filterScoreboardEventsForDate(
+      [
+        { id: 'yesterday-late', date: '2026-12-08T02:00:00Z' },
+        { id: 'today-early', date: '2026-12-09T00:00:00Z' },
+        { id: 'today-late', date: '2026-12-09T03:30:00Z' },
+      ],
+      '20261208'
+    );
+
+    assert.deepEqual(
+      filtered.map((e) => e.id),
+      ['today-early', 'today-late']
+    );
+  });
+
+  it('extracts up to last 6 games against a specific opponent across multiple ESPN seasons chronologically', () => {
+    const names = [
+      'minutes',
+      'fieldGoalsMade-fieldGoalsAttempted',
+      'threePointFieldGoalsMade-threePointFieldGoalsAttempted',
+      'totalRebounds',
+      'assists',
+      'steals',
+      'blocks',
+      'turnovers',
+      'points',
+    ];
+    const season2027 = {
+      names,
+      events: {
+        '901': { atVs: 'vs', gameDate: '2026-11-24T00:00Z', score: '109-94', gameResult: 'W', opponent: { abbreviation: 'UTAH' } },
+        '902': { atVs: '@', gameDate: '2026-11-20T00:00Z', score: '115-100', gameResult: 'W', opponent: { abbreviation: 'DEN' } },
+        '903': { atVs: '@', gameDate: '2026-11-10T00:00Z', score: '122-118', gameResult: 'W', opponent: { abbreviation: 'UTA' } },
+      },
+      seasonTypes: [
+        {
+          displayName: '2026-27 Regular Season',
+          categories: [
+            {
+              events: [
+                { eventId: '901', stats: ['35', '10-20', '3-9', '6', '8', '1', '0', '3', '28'] },
+                { eventId: '902', stats: ['36', '12-22', '4-10', '9', '10', '2', '1', '2', '34'] },
+                { eventId: '903', stats: ['38', '14-25', '5-11', '8', '11', '1', '0', '4', '40'] },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const season2026 = {
+      names,
+      events: {
+        '801': { atVs: 'vs', gameDate: '2026-03-14T00:00Z', score: '118-105', gameResult: 'W', opponent: { abbreviation: 'UTAH' } },
+        '802': { atVs: '@', gameDate: '2026-02-02T00:00Z', score: '102-110', gameResult: 'L', opponent: { abbreviation: 'UTAH' } },
+        '803': { atVs: 'vs', gameDate: '2025-12-18T00:00Z', score: '125-112', gameResult: 'W', opponent: { abbreviation: 'UTAH' } },
+        '804': { atVs: '@', gameDate: '2025-11-05T00:00Z', score: '111-99', gameResult: 'W', opponent: { abbreviation: 'UTAH' } },
+        '805': { atVs: 'vs', gameDate: '2025-10-28T00:00Z', score: '114-102', gameResult: 'W', opponent: { abbreviation: 'UTAH' } },
+      },
+      seasonTypes: [
+        {
+          displayName: '2025-26 Regular Season',
+          categories: [
+            {
+              events: [
+                { eventId: '801', stats: ['36', '11-20', '4-9', '7', '9', '2', '0', '2', '33'] },
+                { eventId: '802', stats: ['34', '8-19', '2-8', '5', '7', '1', '0', '4', '22'] },
+                { eventId: '803', stats: ['37', '13-24', '5-10', '10', '12', '1', '1', '3', '37'] },
+                { eventId: '804', stats: ['35', '10-18', '3-7', '8', '9', '1', '0', '2', '30'] },
+                { eventId: '805', stats: ['33', '9-17', '2-6', '6', '8', '0', '0', '3', '25'] },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const games = parseEspnOpponentGameLogs([season2027, season2026], 'UTA', 6);
+    assert.equal(games.length, 6);
+    assert.ok(games.every((g) => g.opponent === 'UTA'));
+    // Chronological order: oldest (804) -> newest (901), skipping 805 beyond cap of 6 and skipping DEN (902)
+    assert.deepEqual(
+      games.map((g) => g.gameId),
+      ['espn-804', 'espn-803', 'espn-802', 'espn-801', 'espn-903', 'espn-901']
+    );
+    assert.equal(games[5].pts, 28);
+    assert.equal(games[5].home, true);
+    assert.match(games[5].date, /'26$/);
   });
 });

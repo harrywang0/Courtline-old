@@ -67,6 +67,19 @@ export interface HistoricalFormPoint {
   isAboveAvg: boolean;
 }
 
+export interface PlayerVsTeamRow {
+  key: string;
+  label: string;
+  unit: string;
+  higherBetter: boolean;
+  vsTeam: number | null;
+  seasonAvg: number;
+  careerAvg: number;
+  baselineAvg: number;
+  delta: number | null;
+  isFavorable: boolean | null;
+}
+
 export const METRIC_LABELS: Record<TrendMetricKey, string> = {
   ppg: 'Points (PPG)',
   rpg: 'Rebounds (RPG)',
@@ -85,6 +98,87 @@ function round1(val: number): number {
 
 function clamp(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
+}
+
+export function getRecentGamesWindow(player: NBAPlayer, count: number): GameLogEntry[] {
+  const sourceGames =
+    player.last20 && player.last20.length > 0 ? player.last20 : player.last10;
+  if (count <= 0 || sourceGames.length === 0) return [];
+  return sourceGames.slice(-count);
+}
+
+export function computeRecentGamesSummary(
+  games: GameLogEntry[],
+  fallback: Pick<NBAPlayer['seasonStats'], 'ppg' | 'rpg' | 'apg' | 'spg' | 'bpg' | 'tov' | 'fgPct' | 'threePct' | 'tsPct' | 'per' | 'plusMinus' | 'mpg'>,
+  hasLiveData = false,
+  scope: StatScope = 'last10'
+): ScopedStatSummary {
+  if (games.length === 0) {
+    return {
+      scope,
+      hasLiveData,
+      ppg: fallback.ppg,
+      rpg: fallback.rpg,
+      apg: fallback.apg,
+      spg: fallback.spg,
+      bpg: fallback.bpg,
+      tov: fallback.tov,
+      fgPct: fallback.fgPct,
+      threePct: fallback.threePct,
+      tsPct: fallback.tsPct,
+      per: fallback.per,
+      plusMinus: fallback.plusMinus,
+      mpg: fallback.mpg,
+    };
+  }
+
+  const count = games.length;
+  const sum = games.reduce(
+    (acc, g) => ({
+      pts: acc.pts + g.pts,
+      reb: acc.reb + g.reb,
+      ast: acc.ast + g.ast,
+      stl: acc.stl + g.stl,
+      blk: acc.blk + g.blk,
+      tov: acc.tov + g.tov,
+      fgm: acc.fgm + g.fgm,
+      fga: acc.fga + g.fga,
+      tpm: acc.tpm + g.tpm,
+      tpa: acc.tpa + g.tpa,
+      min: acc.min + g.min,
+      pm: acc.pm + g.plusMinus,
+    }),
+    { pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, tov: 0, fgm: 0, fga: 0, tpm: 0, tpa: 0, min: 0, pm: 0 }
+  );
+  const fgPct = sum.fga > 0 ? round1((sum.fgm / sum.fga) * 100) : fallback.fgPct;
+  const threePct = sum.tpa > 0 ? round1((sum.tpm / sum.tpa) * 100) : fallback.threePct;
+  const estFta = sum.pts > sum.fgm * 2 + sum.tpm ? (sum.pts - (sum.fgm * 2 + sum.tpm)) / 0.8 : 0;
+  const tsDenom = 2 * (sum.fga + 0.44 * estFta);
+  const tsPct = tsDenom > 0 ? clamp(round1((sum.pts / tsDenom) * 100), 40, 78) : fallback.tsPct;
+  const ppg = round1(sum.pts / count);
+  const rpg = round1(sum.reb / count);
+  const apg = round1(sum.ast / count);
+  const spg = round1(sum.stl / count);
+  const bpg = round1(sum.blk / count);
+  const tov = round1(sum.tov / count);
+  const per = round1(clamp(ppg * 0.62 + rpg * 0.52 + apg * 0.65 + spg * 1.4 + bpg * 1.2 - tov * 0.75, 10, 38));
+
+  return {
+    scope,
+    hasLiveData,
+    ppg,
+    rpg,
+    apg,
+    spg,
+    bpg,
+    tov,
+    fgPct,
+    threePct,
+    tsPct,
+    per,
+    plusMinus: round1(sum.pm / count),
+    mpg: round1(sum.min / count),
+  };
 }
 
 export function getScopedStats(player: NBAPlayer, scope: StatScope): ScopedStatSummary {
@@ -115,53 +209,7 @@ export function getScopedStats(player: NBAPlayer, scope: StatScope): ScopedStatS
         : (player.last10.length > 0 ? player.last10 : (player.last20 ?? []).slice(-10));
     if (sourceGames.length > 0) {
       const games = scope === 'last10' ? sourceGames.slice(-10) : sourceGames.slice(-20);
-      const count = games.length;
-      const sum = games.reduce(
-        (acc, g) => ({
-          pts: acc.pts + g.pts,
-          reb: acc.reb + g.reb,
-          ast: acc.ast + g.ast,
-          stl: acc.stl + g.stl,
-          blk: acc.blk + g.blk,
-          tov: acc.tov + g.tov,
-          fgm: acc.fgm + g.fgm,
-          fga: acc.fga + g.fga,
-          tpm: acc.tpm + g.tpm,
-          tpa: acc.tpa + g.tpa,
-          min: acc.min + g.min,
-          pm: acc.pm + g.plusMinus,
-        }),
-        { pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, tov: 0, fgm: 0, fga: 0, tpm: 0, tpa: 0, min: 0, pm: 0 }
-      );
-      const fgPct = sum.fga > 0 ? round1((sum.fgm / sum.fga) * 100) : player.seasonStats.fgPct;
-      const threePct = sum.tpa > 0 ? round1((sum.tpm / sum.tpa) * 100) : player.seasonStats.threePct;
-      const estFta = sum.pts > sum.fgm * 2 + sum.tpm ? (sum.pts - (sum.fgm * 2 + sum.tpm)) / 0.8 : 0;
-      const tsDenom = 2 * (sum.fga + 0.44 * estFta);
-      const tsPct = tsDenom > 0 ? clamp(round1((sum.pts / tsDenom) * 100), 40, 78) : player.seasonStats.tsPct;
-      const ppg = round1(sum.pts / count);
-      const rpg = round1(sum.reb / count);
-      const apg = round1(sum.ast / count);
-      const spg = round1(sum.stl / count);
-      const bpg = round1(sum.blk / count);
-      const tov = round1(sum.tov / count);
-      const per = round1(clamp(ppg * 0.62 + rpg * 0.52 + apg * 0.65 + spg * 1.4 + bpg * 1.2 - tov * 0.75, 10, 38));
-
-      return {
-        scope,
-        hasLiveData: Boolean(player.liveBox),
-        ppg,
-        rpg,
-        apg,
-        spg,
-        bpg,
-        tov,
-        fgPct,
-        threePct,
-        tsPct,
-        per,
-        plusMinus: round1(sum.pm / count),
-        mpg: round1(sum.min / count),
-      };
+      return computeRecentGamesSummary(games, player.seasonStats, Boolean(player.liveBox), scope);
     }
   }
 
@@ -408,6 +456,7 @@ export function computeOpponentSplitFromGameLog(
       tsPct: 0,
       per: 0,
       bySeason: [],
+      recentGames: [],
       source: 'none',
     };
   }
@@ -480,6 +529,7 @@ export function computeOpponentSplitFromGameLog(
         per,
       },
     ],
+    recentGames: matching.slice(-6),
     source: 'gamelog',
   };
 }
@@ -540,6 +590,75 @@ export function buildOpponentComparisonTrajectory(
     }
     return row;
   });
+}
+
+export function buildPlayerVsTeamComparisonRows(
+  player: NBAPlayer,
+  split: OpponentHistoricalSplit | null | undefined,
+  baselineScope: 'season' | 'career'
+): PlayerVsTeamRow[] {
+  const hasSplit = Boolean(split && split.hasHistory && split.gamesPlayed > 0);
+  const s = player.seasonStats;
+  const c = player.careerStats;
+
+  const specs: {
+    key: string;
+    label: string;
+    unit: string;
+    higherBetter: boolean;
+    vsTeam: number | null;
+    seasonAvg: number;
+    careerAvg: number;
+  }[] = [
+    { key: 'ppg', label: 'Points (PPG)', unit: '', higherBetter: true, vsTeam: hasSplit ? split!.ppg : null, seasonAvg: s.ppg, careerAvg: c.ppg },
+    { key: 'rpg', label: 'Rebounds (RPG)', unit: '', higherBetter: true, vsTeam: hasSplit ? split!.rpg : null, seasonAvg: s.rpg, careerAvg: c.rpg },
+    { key: 'apg', label: 'Assists (APG)', unit: '', higherBetter: true, vsTeam: hasSplit ? split!.apg : null, seasonAvg: s.apg, careerAvg: c.apg },
+    { key: 'spg', label: 'Steals (SPG)', unit: '', higherBetter: true, vsTeam: hasSplit ? split!.spg : null, seasonAvg: s.spg, careerAvg: c.spg },
+    { key: 'bpg', label: 'Blocks (BPG)', unit: '', higherBetter: true, vsTeam: hasSplit ? split!.bpg : null, seasonAvg: s.bpg, careerAvg: c.bpg },
+    { key: 'fgPct', label: 'Field Goal %', unit: '%', higherBetter: true, vsTeam: hasSplit ? split!.fgPct : null, seasonAvg: s.fgPct, careerAvg: c.fgPct },
+    { key: 'threePct', label: '3-Point %', unit: '%', higherBetter: true, vsTeam: hasSplit ? split!.threePct : null, seasonAvg: s.threePct, careerAvg: c.threePct },
+    { key: 'ftPct', label: 'Free Throw %', unit: '%', higherBetter: true, vsTeam: hasSplit ? split!.ftPct : null, seasonAvg: s.ftPct, careerAvg: c.ftPct },
+    { key: 'tsPct', label: 'True Shooting %', unit: '%', higherBetter: true, vsTeam: hasSplit ? split!.tsPct : null, seasonAvg: s.tsPct, careerAvg: c.tsPct },
+    { key: 'per', label: 'Efficiency (PER)', unit: '', higherBetter: true, vsTeam: hasSplit ? split!.per : null, seasonAvg: s.per, careerAvg: c.per },
+    { key: 'mpg', label: 'Minutes (MPG)', unit: '', higherBetter: true, vsTeam: hasSplit ? split!.mpg : null, seasonAvg: s.mpg, careerAvg: c.mpg },
+    { key: 'tov', label: 'Turnovers', unit: '', higherBetter: false, vsTeam: hasSplit ? split!.tov : null, seasonAvg: s.tov, careerAvg: c.tov },
+  ];
+
+  return specs.map((spec) => {
+    const baselineAvg = baselineScope === 'career' ? spec.careerAvg : spec.seasonAvg;
+    const delta = spec.vsTeam !== null ? round1(spec.vsTeam - baselineAvg) : null;
+    const isFavorable =
+      delta === null ? null : spec.higherBetter ? delta >= 0 : delta <= 0;
+    return {
+      ...spec,
+      baselineAvg,
+      delta,
+      isFavorable,
+    };
+  });
+}
+
+export function getRecentGamesAgainstOpponent(
+  player: NBAPlayer,
+  opponentTeam: string
+): GameLogEntry[] {
+  const sourceGames =
+    player.last20 && player.last20.length > 0 ? player.last20 : player.last10;
+  return [...sourceGames].filter((g) => g.opponent === opponentTeam).reverse();
+}
+
+export function getLastOpponentGames(
+  player: NBAPlayer,
+  opponentTeam: string,
+  split?: OpponentHistoricalSplit | null,
+  maxGames = 6
+): GameLogEntry[] {
+  if (split?.recentGames && split.recentGames.length > 0) {
+    return split.recentGames.slice(-maxGames);
+  }
+  const sourceGames =
+    player.last20 && player.last20.length > 0 ? player.last20 : player.last10;
+  return sourceGames.filter((g) => g.opponent === opponentTeam).slice(-maxGames);
 }
 
 export function getAvailableDayTeams(games: LiveGame[]): string[] {

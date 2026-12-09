@@ -40,22 +40,18 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
   onToggleFavorite,
   onComparePlayers,
 }) => {
-  const [expandedGameId, setExpandedGameId] = useState<string | null>(games[0]?.id ?? null);
-  const [userCollapsed, setUserCollapsed] = useState(false);
+  const [expandedGameId, setExpandedGameId] = useState<string | null>(null);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [boxScoreMap, setBoxScoreMap] = useState<Record<string, GameBoxScorePayload>>({});
   const [loadingBoxId, setLoadingBoxId] = useState<string | null>(null);
   const [boxTeamTab, setBoxTeamTab] = useState<'all' | 'away' | 'home'>('all');
 
-  // Keep top game expanded when live ESPN slate replaces fallback games (unless user explicitly collapsed)
+  // Clear expanded selection only if a previously expanded game is no longer on the slate
   useEffect(() => {
-    if (games.length === 0) return;
-    if (userCollapsed) return;
-    const stillExists = expandedGameId && games.some((g) => g.id === expandedGameId);
-    if (!stillExists) {
-      setExpandedGameId(games[0].id);
+    if (expandedGameId && !games.some((g) => g.id === expandedGameId)) {
+      setExpandedGameId(null);
     }
-  }, [games, expandedGameId, userCollapsed]);
+  }, [games, expandedGameId]);
 
   const activeGame = useMemo(
     () => (expandedGameId ? games.find((g) => g.id === expandedGameId) ?? null : null),
@@ -98,6 +94,10 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
     () => games.filter((g) => g.status === 'live').length,
     [games]
   );
+  const scheduledGamesCount = useMemo(
+    () => games.filter((g) => g.status === 'scheduled').length,
+    [games]
+  );
   const finalGamesCount = useMemo(
     () => games.filter((g) => g.status === 'final').length,
     [games]
@@ -123,13 +123,7 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
   const scoringLeader = livePlayers[0] ?? topSeasonScorers[0];
 
   const handleToggleGame = (gameId: string) => {
-    if (expandedGameId === gameId) {
-      setExpandedGameId(null);
-      setUserCollapsed(true);
-    } else {
-      setExpandedGameId(gameId);
-      setUserCollapsed(false);
-    }
+    setExpandedGameId((prev) => (prev === gameId ? null : gameId));
   };
 
   return (
@@ -159,7 +153,11 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
               <span className="font-mono tabular-nums text-[#F97316]">
                 {liveGamesCount > 0
                   ? `${liveGamesCount} Live Now`
-                  : `${finalGamesCount} Verified Finals`}
+                  : scheduledGamesCount > 0
+                    ? `${scheduledGamesCount} Scheduled Today`
+                    : finalGamesCount > 0
+                      ? `${finalGamesCount} Final Today`
+                      : 'No Games Today'}
               </span>
             </div>
             <h1 className="font-display text-4xl sm:text-5xl font-bold tracking-tight leading-[1.02] text-white">
@@ -207,21 +205,33 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
         <div className="relative z-10 border-t border-white/10 bg-[#0B0F14]/75 backdrop-blur-sm grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 divide-x divide-white/10">
           <div className="px-4 sm:px-6 py-3.5 sm:py-4">
             <p className="text-xs text-slate-400">
-              {liveGamesCount > 0 ? 'Games In Progress' : 'ESPN Slate Loaded'}
+              {liveGamesCount > 0 ? 'Games In Progress' : "Today's Slate"}
             </p>
             <p className="mt-1 font-mono text-xl sm:text-2xl font-semibold tabular-nums text-white whitespace-nowrap">
               {liveGamesCount > 0 ? liveGamesCount : games.length}{' '}
               <span className="text-xs font-sans font-normal text-slate-400">
-                {liveGamesCount > 0 ? `/ ${games.length} slate` : 'matchups'}
+                {liveGamesCount > 0
+                  ? `/ ${games.length} slate`
+                  : games.length === 1
+                    ? 'game today'
+                    : 'games today'}
               </span>
             </p>
           </div>
           <div className="px-4 sm:px-6 py-3.5 sm:py-4">
             <p className="text-xs text-slate-400">
-              {liveGamesCount > 0 ? 'Clutch Games (≤ 5)' : 'Box Scores Ready'}
+              {liveGamesCount > 0
+                ? 'Clutch Games (≤ 5)'
+                : scheduledGamesCount > 0
+                  ? 'Upcoming Today'
+                  : 'Finals Today'}
             </p>
             <p className="mt-1 font-mono text-xl sm:text-2xl font-semibold tabular-nums text-[#F97316]">
-              {liveGamesCount > 0 ? closeGamesCount : finalGamesCount}
+              {liveGamesCount > 0
+                ? closeGamesCount
+                : scheduledGamesCount > 0
+                  ? scheduledGamesCount
+                  : finalGamesCount}
             </p>
           </div>
           <div className="px-4 sm:px-6 py-3.5 sm:py-4 min-w-0">
@@ -256,13 +266,23 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            NBA Slate
+            Today&apos;s NBA Slate
           </h2>
           <span className="text-xs text-slate-500 dark:text-slate-400">
             Click any game card to expand live box score inline
           </span>
         </div>
 
+        {games.length === 0 ? (
+          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-8 text-center space-y-2">
+            <p className="text-base font-semibold text-slate-900 dark:text-white">
+              No NBA games scheduled today
+            </p>
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              Today&apos;s slate is clear. Explore the Players or Compare tabs to inspect upcoming matchups and season stats.
+            </p>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
           {games.map((game) => {
             const awayInfo = NBA_TEAMS[game.awayTeam];
@@ -548,13 +568,13 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
                           )}
                         </div>
 
-                        {(visibleEspnBoxPlayers.length >= 2 || fallbackRosterPlayers.length >= 2) && (
+                        {(visibleEspnBoxPlayers.length >= 1 || fallbackRosterPlayers.length >= 1) && (
                           <button
                             type="button"
                             onClick={compareTopTwo}
                             className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#EA580C] hover:underline whitespace-nowrap"
                           >
-                            Compare Top Two
+                            Scout vs Opponent
                             <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                         )}
@@ -760,6 +780,7 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
             );
           })}
         </div>
+        )}
       </section>
 
       {/* League Leaders Strip (Live Performers if games in progress, else Top Season Scorers) */}

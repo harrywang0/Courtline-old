@@ -282,5 +282,6 @@ export interface OpponentHistoricalSplit {
   tsPct: number;
   per: number;
   bySeason: OpponentSeasonSplit[];
+  recentGames?: GameLogEntry[];
   source: 'espn' | 'gamelog' | 'none';
 }

@@ -12,7 +12,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { GitCompare, Star, X } from 'lucide-react';
+import { ArrowLeft, GitCompare, Star } from 'lucide-react';
 import { NBA_TEAMS } from '../data/nbaTeams';
 import type { NBAPlayer, TrendMetricKey } from '../types/nba';
 import {
@@ -26,6 +26,7 @@ import { PlayerAvatar } from './PlayerAvatar';
 interface PlayerDetailModalProps {
   player: NBAPlayer;
   seasonLabel: string;
+  previousScreenLabel?: string;
   isLoadingDetails?: boolean;
   isDark: boolean;
   isFavorite: boolean;
@@ -45,6 +46,7 @@ const GAME_METRICS: { key: 'pts' | 'reb' | 'ast'; label: string }[] = [
 export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
   player,
   seasonLabel,
+  previousScreenLabel = 'Previous Screen',
   isLoadingDetails = false,
   isDark,
   isFavorite,
@@ -122,78 +124,76 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
   const selectedMetricLabel = GAME_METRICS.find((g) => g.key === gameMetric)?.label ?? 'Stat';
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="player-detail-heading"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs p-0 sm:p-4 overflow-y-auto"
-    >
-      <div className="w-full max-w-4xl max-h-screen sm:max-h-[90vh] overflow-y-auto sm:rounded-xl border border-slate-200 dark:border-white/10 bg-[#F8FAFC] dark:bg-[#0B0F14] shadow-2xl">
-        {/* Sticky Header */}
-        <div className="sticky top-0 z-10 flex items-center justify-between gap-4 px-5 sm:px-6 py-4 bg-white/95 dark:bg-[#121821]/95 backdrop-blur-md border-b border-slate-200 dark:border-white/10">
-          <div className="flex items-center gap-3.5 min-w-0">
-            <PlayerAvatar
-              team={player.team}
-              jersey={player.jersey}
-              name={player.name}
-              headshotUrl={player.headshotUrl}
-              size="md"
-            />
-            <div className="min-w-0">
-              <h2
-                id="player-detail-heading"
-                className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white truncate"
-              >
-                {player.name}
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                {teamInfo ? `${teamInfo.city} ${teamInfo.name}` : player.team} · {player.position} · Age {player.age}
-                {player.dataSource === 'espn' ? ' · Live ESPN Stats' : ''}
-              </p>
-            </div>
-          </div>
+    <div className="space-y-6">
+      {/* Top Back Navigation & Action Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={onClose}
+          className="min-h-[40px] px-3.5 rounded-lg border border-slate-200 dark:border-white/12 bg-white dark:bg-[#121821] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#EA580C] hover:text-[#EA580C] inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+        >
+          <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+          Back to {previousScreenLabel}
+        </button>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => onToggleFavorite(player.id)}
-              className={`min-h-[40px] px-3 text-xs font-semibold rounded-lg border inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                isFavorite
-                  ? 'border-[#EA580C]/40 bg-[#EA580C]/10 text-[#EA580C]'
-                  : 'border-slate-200 dark:border-white/15 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/5'
-              }`}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => onToggleFavorite(player.id)}
+            className={`min-h-[40px] px-3 text-xs font-semibold rounded-lg border inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+              isFavorite
+                ? 'border-[#EA580C]/40 bg-[#EA580C]/10 text-[#EA580C]'
+                : 'border-slate-200 dark:border-white/15 bg-white dark:bg-[#121821] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/5'
+            }`}
+          >
+            <Star className={`w-3.5 h-3.5 ${isFavorite ? 'fill-current' : ''}`} aria-hidden="true" />
+            {isFavorite ? 'Watching' : 'Watch Player'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onAddToCompare(player.id);
+              onClose();
+            }}
+            className="inline-flex min-h-[40px] px-3 text-xs font-semibold rounded-lg bg-[#EA580C] text-white hover:bg-[#DC4F08] items-center gap-1.5 transition-colors whitespace-nowrap"
+          >
+            <GitCompare className="w-3.5 h-3.5" aria-hidden="true" />
+            {isCompared ? 'Open Compare' : 'Compare vs Team'}
+          </button>
+        </div>
+      </div>
+
+      {/* Player Profile Header Card */}
+      <section className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-4 min-w-0">
+          <PlayerAvatar
+            team={player.team}
+            jersey={player.jersey}
+            name={player.name}
+            headshotUrl={player.headshotUrl}
+            size="lg"
+          />
+          <div className="min-w-0">
+            <h1
+              id="player-detail-heading"
+              className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white truncate leading-none"
             >
-              <Star className={`w-3.5 h-3.5 ${isFavorite ? 'fill-current' : ''}`} aria-hidden="true" />
-              {isFavorite ? 'Watching' : 'Watch Player'}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onAddToCompare(player.id);
-                onClose();
-              }}
-              className="hidden sm:inline-flex min-h-[40px] px-3 text-xs font-semibold rounded-lg bg-[#EA580C] text-white hover:bg-[#DC4F08] items-center gap-1.5 transition-colors whitespace-nowrap"
-            >
-              <GitCompare className="w-3.5 h-3.5" aria-hidden="true" />
-              {isCompared ? 'Open Compare' : 'Add to Compare'}
-            </button>
-            <button
-              type="button"
-              aria-label="Close player detail"
-              onClick={onClose}
-              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
-            >
-              <X className="w-5 h-5" />
-            </button>
+              {player.name}
+            </h1>
+            <p className="mt-1.5 text-xs sm:text-sm text-slate-500 dark:text-slate-400 truncate">
+              {teamInfo ? `${teamInfo.city} ${teamInfo.name}` : player.team} · {player.position} · #{player.jersey} · Age {player.age} · {player.height} · {player.weight} lbs
+              {player.dataSource === 'espn' ? ' · Live ESPN Stats' : ''}
+            </p>
           </div>
         </div>
+      </section>
 
-        <div className="p-3.5 sm:p-6 space-y-6">
-          {isLoadingDetails && (
-            <p className="text-xs font-mono text-[#EA580C]">
-              Syncing multi-season ESPN career averages and last 20 game logs...
-            </p>
-          )}
+      <div className="space-y-6">
+        {isLoadingDetails && (
+          <p className="text-xs font-mono text-[#EA580C]">
+            Syncing multi-season ESPN career averages and last 20 game logs...
+          </p>
+        )}
 
           {/* Live Game Callout (if active tonight) */}
           {player.liveBox && (
@@ -616,7 +616,6 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
               </p>
             )}
           </section>
-        </div>
       </div>
     </div>
   );
