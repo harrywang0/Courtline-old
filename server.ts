@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import { NBA_PLAYERS } from './src/data/nbaPlayers';
 import {
+  extractPlayerPlusMinusMap,
   filterScoreboardEventsForDate,
   formatNbaEasternDateParam,
   normalizeEspnTeamCode,
@@ -39,6 +40,7 @@ const SCOREBOARD_TTL_MS = 20_000;
 const PLAYERS_TTL_MS = 10 * 60_000;
 const PLAYER_DETAIL_TTL_MS = 5 * 60_000;
 const GAME_BOXSCORE_TTL_MS = 25_000;
+const EVENT_PLUS_MINUS_TTL_MS = 6 * 60 * 60_000;
 const TEAM_NEXT_GAME_TTL_MS = 5 * 60_000;
 const OPPONENT_SPLIT_TTL_MS = 15 * 60_000;
 
@@ -46,10 +48,30 @@ const scoreboardCache = new Map<string, CacheEntry<unknown>>();
 let playersCache: CacheEntry<unknown> | null = null;
 const playerDetailCache = new Map<string, CacheEntry<unknown>>();
 const gameSummaryCache = new Map<string, CacheEntry<unknown>>();
+const eventPlusMinusCache = new Map<string, CacheEntry<Record<string, number>>>();
 const teamNextGameCache = new Map<string, CacheEntry<unknown>>();
 const opponentSplitCache = new Map<string, CacheEntry<unknown>>();
 
 const curatedById = new Map<string, NBAPlayer>(NBA_PLAYERS.map((p) => [p.id, p]));
+
+async function getEventPlusMinusMap(eventId: string): Promise<Record<string, number> | null> {
+  const now = Date.now();
+  const cached = eventPlusMinusCache.get(eventId);
+  if (cached && now - cached.fetchedAt < EVENT_PLUS_MINUS_TTL_MS) {
+    return cached.payload;
+  }
+  try {
+    const summaryRaw = await fetchJsonWithTimeout<EspnGameSummaryResponse>(
+      `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=${eventId}`,
+      3500
+    );
+    const pmMap = extractPlayerPlusMinusMap(summaryRaw);
+    eventPlusMinusCache.set(eventId, { fetchedAt: now, payload: pmMap });
+    return pmMap;
+  } catch {
+    return null;
+  }
+}
 
 async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 6000): Promise<T> {
   const controller = new AbortController();
@@ -195,6 +217,20 @@ async function startServer() {
         }
       }
 
+      // Hydrate exact per-game +/- from cached ESPN game boxscore summaries
+      const hydratedLast20 = await Promise.all(
+        logParsed.last20.map(async (entry) => {
+          const eventMatch = entry.gameId.match(/^espn-(\d+)$/);
+          if (!eventMatch) return entry;
+          const pmMap = await getEventPlusMinusMap(eventMatch[1]);
+          if (pmMap && pmMap[espnId] !== undefined) {
+            return { ...entry, plusMinus: pmMap[espnId] };
+          }
+          return entry;
+        })
+      );
+      const hydratedLast10 = hydratedLast20.slice(-10);
+
       const payload = {
         source: 'espn' as const,
         espnId,
@@ -202,8 +238,8 @@ async function startServer() {
         history: statsParsed.history,
         careerStats: statsParsed.careerStats,
         careerPointsTotal: statsParsed.careerPointsTotal,
-        last20: logParsed.last20,
-        last10: logParsed.last10,
+        last20: hydratedLast20,
+        last10: hydratedLast10,
         seasonHighPts: logParsed.seasonHighPts,
       };
       playerDetailCache.set(espnId, { fetchedAt: now, payload });
@@ -234,6 +270,10 @@ async function startServer() {
         6000
       );
       const payload = parseEspnGameSummary(summaryRaw, espnEventId);
+      eventPlusMinusCache.set(espnEventId, {
+        fetchedAt: now,
+        payload: extractPlayerPlusMinusMap(summaryRaw),
+      });
       gameSummaryCache.set(espnEventId, { fetchedAt: now, payload });
       res.json(payload);
     } catch {

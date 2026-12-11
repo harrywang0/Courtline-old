@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  annotateBackToBackGames,
   computeTrueShootingPct,
+  extractPlayerPlusMinusMap,
   filterScoreboardEventsForDate,
   formatNbaEasternDateParam,
   normalizeEspnPosition,
@@ -516,5 +518,67 @@ describe('ESPN NBA API Parsers', () => {
     assert.equal(games[5].pts, 28);
     assert.equal(games[5].home, true);
     assert.match(games[5].date, /'26$/);
+  });
+
+  it('detects back-to-back games accurately across NBA Eastern Time tipoffs and extracts player +/- maps', () => {
+    // Game 1: Dec 4 10:00 PM ET (2026-12-05T03:00:00Z)
+    // Game 2: Dec 5 7:30 PM ET  (2026-12-06T00:30:00Z) -> consecutive ET days = Back-to-Back (0 days rest)!
+    // Game 3: Dec 7 8:00 PM ET  (2026-12-08T01:00:00Z) -> 2 calendar days later = 1 day rest (not B2B)
+    const base = {
+      date: 'Dec 4',
+      opponent: 'DEN',
+      home: true,
+      result: 'W' as const,
+      score: '115-108',
+      min: 35,
+      pts: 30,
+      reb: 8,
+      ast: 7,
+      stl: 1,
+      blk: 0,
+      tov: 2,
+      fgm: 11,
+      fga: 21,
+      tpm: 3,
+      tpa: 8,
+      plusMinus: 7,
+    };
+
+    const annotated = annotateBackToBackGames([
+      { ...base, gameId: 'g1', gameDateIso: '2026-12-05T03:00:00.000+00:00' },
+      { ...base, gameId: 'g2', gameDateIso: '2026-12-06T00:30:00.000+00:00' },
+      { ...base, gameId: 'g3', gameDateIso: '2026-12-08T01:00:00.000+00:00' },
+    ]);
+
+    assert.equal(annotated[0].isBackToBack, false);
+    assert.equal(annotated[0].daysRest, null);
+    assert.equal(annotated[1].isBackToBack, true);
+    assert.equal(annotated[1].daysRest, 0);
+    assert.equal(annotated[2].isBackToBack, false);
+    assert.equal(annotated[2].daysRest, 1);
+
+    const pmMap = extractPlayerPlusMinusMap({
+      boxscore: {
+        players: [
+          {
+            team: { abbreviation: 'LAL' },
+            statistics: [
+              {
+                keys: ['minutes', 'points', 'plusMinus'],
+                athletes: [
+                  { athlete: { id: '3945274' }, didNotPlay: false, stats: ['37', '34', '+12'] },
+                  { athlete: { id: '1966' }, didNotPlay: false, stats: ['35', '25', '-4'] },
+                  { athlete: { id: '9999' }, didNotPlay: true, stats: [] },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    assert.equal(pmMap['3945274'], 12);
+    assert.equal(pmMap['1966'], -4);
+    assert.equal(pmMap['9999'], undefined);
   });
 });

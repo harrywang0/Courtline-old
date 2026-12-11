@@ -455,6 +455,61 @@ function formatShortDate(iso?: string, includeYear = false): string {
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
 
+function parseScoreMargin(score?: string, gameResult?: string): number {
+  if (!score) return 0;
+  const match = score.match(/(\d+)\s*-\s*(\d+)/);
+  if (!match) return 0;
+  const a = Number(match[1]);
+  const b = Number(match[2]);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
+  const diff = Math.abs(a - b);
+  return gameResult === 'L' ? -diff : diff;
+}
+
+function easternDateParamToEpochDay(dateParam: string): number | null {
+  if (!/^\d{8}$/.test(dateParam)) return null;
+  const year = Number(dateParam.slice(0, 4));
+  const month = Number(dateParam.slice(4, 6));
+  const day = Number(dateParam.slice(6, 8));
+  return Math.floor(Date.UTC(year, month - 1, day) / 86_400_000);
+}
+
+export function annotateBackToBackGames(chronologicalGames: GameLogEntry[]): GameLogEntry[] {
+  let prevEpochDay: number | null = null;
+
+  return chronologicalGames.map((game) => {
+    const iso = game.gameDateIso;
+    let currEpochDay: number | null = null;
+    if (iso) {
+      const parsed = new Date(iso);
+      if (!Number.isNaN(parsed.getTime())) {
+        currEpochDay = easternDateParamToEpochDay(formatNbaEasternDateParam(parsed));
+      }
+    }
+
+    let isBackToBack = Boolean(game.isBackToBack);
+    let daysRest: number | null = game.daysRest ?? null;
+
+    if (currEpochDay !== null && prevEpochDay !== null) {
+      const diffDays = currEpochDay - prevEpochDay;
+      if (diffDays >= 1) {
+        isBackToBack = diffDays === 1;
+        daysRest = Math.max(0, diffDays - 1);
+      }
+    }
+
+    if (currEpochDay !== null) {
+      prevEpochDay = currEpochDay;
+    }
+
+    return {
+      ...game,
+      isBackToBack,
+      daysRest,
+    };
+  });
+}
+
 function extractRawGameLogEntries(
   raw: EspnGameLogResponse,
   includeYear = false
@@ -500,6 +555,7 @@ function extractRawGameLogEntries(
     entries.push({
       gameId: `espn-${ev.eventId}`,
       date: formatShortDate(meta?.gameDate, includeYear),
+      gameDateIso: meta?.gameDate,
       opponent: normalizeEspnTeamCode(meta?.opponent?.abbreviation),
       home: meta?.atVs === 'vs',
       result: meta?.gameResult === 'L' ? 'L' : 'W',
@@ -515,7 +571,7 @@ function extractRawGameLogEntries(
       fga: Math.round(fga),
       tpm: Math.round(tpm),
       tpa: Math.round(tpa),
-      plusMinus: 0,
+      plusMinus: parseScoreMargin(meta?.score, meta?.gameResult),
     });
   }
 
@@ -534,26 +590,29 @@ export function parseEspnAthleteGameLog(
   const current = extractRawGameLogEntries(raw);
   const combined: GameLogEntry[] = [];
   const seen = new Set<string>();
+  // Collect 1 extra preceding game so the oldest returned game also gets accurate B2B rest detection
+  const lookbackLimit = maxGames + 1;
 
   for (const entry of current.entries) {
-    if (combined.length >= maxGames) break;
+    if (combined.length >= lookbackLimit) break;
     if (seen.has(entry.gameId)) continue;
     seen.add(entry.gameId);
     combined.push(entry);
   }
 
-  if (combined.length < maxGames && previousSeasonRaw) {
+  if (combined.length < lookbackLimit && previousSeasonRaw) {
     const prior = extractRawGameLogEntries(previousSeasonRaw);
     for (const entry of prior.entries) {
-      if (combined.length >= maxGames) break;
+      if (combined.length >= lookbackLimit) break;
       if (seen.has(entry.gameId)) continue;
       seen.add(entry.gameId);
       combined.push(entry);
     }
   }
 
-  // Chronological order (oldest -> newest) for charts
-  const last20 = combined.reverse();
+  // Chronological order (oldest -> newest) for charts, with exact Eastern Time back-to-back flags
+  const annotated = annotateBackToBackGames(combined.reverse());
+  const last20 = annotated.slice(-maxGames);
   const last10 = last20.slice(-10);
 
   return { last20, last10, seasonHighPts: current.seasonHighPts };
@@ -800,6 +859,23 @@ export function parseEspnGameSummary(
     homePlayers: home.players,
     lastPlay,
   };
+}
+
+export function extractPlayerPlusMinusMap(raw: EspnGameSummaryResponse): Record<string, number> {
+  const result: Record<string, number> = {};
+  for (const block of raw.boxscore?.players ?? []) {
+    const statBlock = block.statistics?.[0];
+    const keys = statBlock?.keys ?? [];
+    const pmIdx = keys.indexOf('plusMinus');
+    if (pmIdx < 0) continue;
+
+    for (const row of statBlock?.athletes ?? []) {
+      const athId = row.athlete?.id;
+      if (!athId || row.didNotPlay || !Array.isArray(row.stats) || row.stats.length === 0) continue;
+      result[String(athId)] = Math.round(toNumber(row.stats[pmIdx]));
+    }
+  }
+  return result;
 }
 
 export function toEspnScheduleTeamSlug(teamCode: string): string {

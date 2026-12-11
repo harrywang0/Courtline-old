@@ -85,6 +85,7 @@ export default function App() {
   const [espnSourceActive, setEspnSourceActive] = useState(false);
 
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
+  const [returnTab, setReturnTab] = useState<ActiveTab>('live');
   const [lastSelectedPlayerId, setLastSelectedPlayerId] = useState<string>(
     NBA_PLAYERS[0]?.id ?? 'nikola-jokic'
   );
@@ -440,12 +441,22 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, [isLiveRunning, espnSourceActive, dispatchMilestoneAlert]);
 
-  const handleSelectPlayerModal = useCallback((playerId: string) => {
-    setSelectedPlayerId(playerId);
-    setLastSelectedPlayerId(playerId);
-    setHasUserSelectedPlayer(true);
-    window.scrollTo({ top: 0, behavior: 'auto' });
-  }, []);
+  const handleSelectPlayerModal = useCallback(
+    (playerId: string) => {
+      setReturnTab(activeTab);
+      setActiveTab('players');
+      setSelectedPlayerId(playerId);
+      setLastSelectedPlayerId(playerId);
+      setHasUserSelectedPlayer(true);
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    },
+    [activeTab]
+  );
+
+  const handleClosePlayerDetail = useCallback(() => {
+    setSelectedPlayerId(null);
+    setActiveTab(returnTab);
+  }, [returnTab]);
 
   const handleNavigateTab = useCallback((tab: ActiveTab) => {
     setSelectedPlayerId(null);
@@ -457,12 +468,12 @@ export default function App() {
     if (!selectedPlayerId) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setSelectedPlayerId(null);
+        handleClosePlayerDetail();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedPlayerId]);
+  }, [selectedPlayerId, handleClosePlayerDetail]);
 
   const handleOpenBoxScorePlayer = useCallback(
     (boxPlayer: GameBoxScorePlayer) => {
@@ -711,7 +722,7 @@ export default function App() {
             className="hidden md:flex items-center gap-7 text-sm font-medium"
           >
             {navItems.map((item) => {
-              const active = !selectedPlayer && activeTab === item.id;
+              const active = selectedPlayer ? item.id === 'players' : activeTab === item.id;
               return (
                 <button
                   key={item.id}
@@ -820,12 +831,12 @@ export default function App() {
           <PlayerDetailModal
             player={selectedPlayer}
             seasonLabel={seasonLabel}
-            previousScreenLabel={previousScreenLabelMap[activeTab]}
+            previousScreenLabel={previousScreenLabelMap[returnTab]}
             isLoadingDetails={Boolean(loadingDetailIds[selectedPlayer.id])}
             isDark={isDark}
             isFavorite={preferences.favoritePlayerIds.includes(selectedPlayer.id)}
             isCompared={activeCompareIds.includes(selectedPlayer.id)}
-            onClose={() => setSelectedPlayerId(null)}
+            onClose={handleClosePlayerDetail}
             onToggleFavorite={handleToggleFavorite}
             onAddToCompare={handleAddToCompare}
           />
@@ -935,7 +946,7 @@ export default function App() {
         <div className="grid grid-cols-4 h-14">
           {navItems.map((item) => {
             const Icon = item.icon;
-            const active = !selectedPlayer && activeTab === item.id;
+            const active = selectedPlayer ? item.id === 'players' : activeTab === item.id;
             return (
               <button
                 key={item.id}

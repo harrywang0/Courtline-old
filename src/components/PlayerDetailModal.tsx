@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Area,
   AreaChart,
@@ -6,20 +7,26 @@ import {
   CartesianGrid,
   Cell,
   ComposedChart,
+  Line,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowLeft, GitCompare, Star } from 'lucide-react';
+import { Star } from 'lucide-react';
 import { NBA_TEAMS } from '../data/nbaTeams';
+import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import type { NBAPlayer, TrendMetricKey } from '../types/nba';
+import { getResponsiveChartLayout } from '../utils/chartLayout';
 import {
   buildHistoricalFormSeries,
+  buildWorkloadEvaluationSeries,
+  computeBackToBackSplits,
   getScopedStats,
   METRIC_LABELS,
   type HistoricalFormPoint,
+  type WorkloadEvaluationPoint,
 } from '../utils/nbaAnalytics';
 import { PlayerAvatar } from './PlayerAvatar';
 
@@ -46,18 +53,27 @@ const GAME_METRICS: { key: 'pts' | 'reb' | 'ast'; label: string }[] = [
 export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
   player,
   seasonLabel,
-  previousScreenLabel = 'Previous Screen',
   isLoadingDetails = false,
   isDark,
   isFavorite,
-  isCompared,
-  onClose,
   onToggleFavorite,
-  onAddToCompare,
 }) => {
+  const isMobile = useIsMobileViewport();
+  const hasManualWindowRef = useRef(false);
   const [trendMetric, setTrendMetric] = useState<TrendMetricKey>('ppg');
   const [gameMetric, setGameMetric] = useState<'pts' | 'reb' | 'ast'>('pts');
-  const [gameWindow, setGameWindow] = useState<10 | 20>(20);
+  const [gameWindow, setGameWindow] = useState<10 | 20>(() => (isMobile ? 10 : 20));
+
+  useEffect(() => {
+    if (!hasManualWindowRef.current) {
+      setGameWindow(isMobile ? 10 : 20);
+    }
+  }, [isMobile]);
+
+  const handleSelectGameWindow = (w: 10 | 20) => {
+    hasManualWindowRef.current = true;
+    setGameWindow(w);
+  };
 
   const teamInfo = NBA_TEAMS[player.team];
   const gridStroke = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)';
@@ -115,57 +131,187 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
   );
   const belowAvgCount = gameChartData.length - aboveAvgCount;
 
+  const workloadChartData = useMemo(
+    () => buildWorkloadEvaluationSeries(windowedGames),
+    [windowedGames]
+  );
+
+  const workloadLookup = useMemo(() => {
+    const map = new Map<string, WorkloadEvaluationPoint>();
+    for (const point of workloadChartData) {
+      map.set(point.key, point);
+    }
+    return map;
+  }, [workloadChartData]);
+
+  const b2bSplits = useMemo(
+    () => computeBackToBackSplits(windowedGames),
+    [windowedGames]
+  );
+
+  const plusMinusDomain = useMemo<[number, number]>(() => {
+    if (workloadChartData.length === 0) return [-15, 15];
+    let maxAbs = 10;
+    for (const pt of workloadChartData) {
+      maxAbs = Math.max(maxAbs, Math.abs(pt.plusMinus));
+    }
+    const bound = Math.ceil((maxAbs + 2) / 5) * 5;
+    return [-bound, bound];
+  }, [workloadChartData]);
+
   const aboveBarFill = isDark ? '#10B981' : '#059669';
   const belowBarFill = isDark ? '#EF4444' : '#DC2626';
   const avgLineStroke = isDark ? '#E2E8F0' : '#334155';
   const homeTickColor = isDark ? '#38BDF8' : '#0369A1';
   const awayTickColor = isDark ? '#FBBF24' : '#B45309';
   const opponentTickColor = isDark ? '#E2E8F0' : '#0F172A';
+  const minLineStroke = isDark ? '#38BDF8' : '#0284C7';
+  const ptsBarFill = '#EA580C';
+  const rebBarFill = isDark ? '#38BDF8' : '#0284C7';
+  const astBarFill = isDark ? '#10B981' : '#059669';
+  const pmLineStroke = isDark ? '#CBD5E1' : '#475569';
+  const b2bAccent = isDark ? '#F59E0B' : '#D97706';
+  const restMutedColor = isDark ? '#64748B' : '#94A3B8';
   const selectedMetricLabel = GAME_METRICS.find((g) => g.key === gameMetric)?.label ?? 'Stat';
 
-  return (
-    <div className="space-y-6">
-      {/* Top Back Navigation & Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={onClose}
-          className="min-h-[40px] px-3.5 rounded-lg border border-slate-200 dark:border-white/12 bg-white dark:bg-[#121821] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#EA580C] hover:text-[#EA580C] inline-flex items-center gap-2 transition-colors whitespace-nowrap"
-        >
-          <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-          Back to {previousScreenLabel}
-        </button>
+  const formatSigned = (n: number, decimals = 0) => {
+    const fixed = decimals > 0 ? n.toFixed(decimals) : String(Math.round(n));
+    return n > 0 ? `+${fixed}` : fixed;
+  };
 
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => onToggleFavorite(player.id)}
-            className={`min-h-[40px] px-3 text-xs font-semibold rounded-lg border inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-              isFavorite
-                ? 'border-[#EA580C]/40 bg-[#EA580C]/10 text-[#EA580C]'
-                : 'border-slate-200 dark:border-white/15 bg-white dark:bg-[#121821] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/5'
-            }`}
+  const chartLayout = useMemo(
+    () => getResponsiveChartLayout(isMobile, Math.max(gameChartData.length, workloadChartData.length)),
+    [isMobile, gameChartData.length, workloadChartData.length]
+  );
+
+  const renderHistoricalPopup = (pt: HistoricalFormPoint) => {
+    const deltaPrefix = pt.deltaFromAvg >= 0 ? '+' : '';
+    return createPortal(
+      <div
+        data-testid="historical-stats-popup"
+        className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 pointer-events-none rounded-xl border border-slate-200 dark:border-white/15 bg-white/95 dark:bg-[#121821]/95 backdrop-blur-md px-4 py-3 shadow-2xl text-xs w-[min(90vw,260px)] sm:w-[250px]"
+      >
+        <div className="flex items-center justify-between gap-2.5">
+          <span className="font-semibold text-sm text-slate-900 dark:text-white">
+            {pt.matchupLabel}
+          </span>
+          <span
+            className="font-mono text-[10px] font-bold uppercase"
+            style={{ color: pt.home ? homeTickColor : awayTickColor }}
           >
-            <Star className={`w-3.5 h-3.5 ${isFavorite ? 'fill-current' : ''}`} aria-hidden="true" />
-            {isFavorite ? 'Watching' : 'Watch Player'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onAddToCompare(player.id);
-              onClose();
-            }}
-            className="inline-flex min-h-[40px] px-3 text-xs font-semibold rounded-lg bg-[#EA580C] text-white hover:bg-[#DC4F08] items-center gap-1.5 transition-colors whitespace-nowrap"
-          >
-            <GitCompare className="w-3.5 h-3.5" aria-hidden="true" />
-            {isCompared ? 'Open Compare' : 'Compare vs Team'}
-          </button>
+            {pt.venueLabel}
+          </span>
         </div>
-      </div>
+        <p className="mt-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+          {pt.date} · {pt.result} {pt.score}
+        </p>
+        <div className="mt-2 pt-2 border-t border-slate-100 dark:border-white/10 flex items-baseline justify-between gap-3 font-mono tabular-nums">
+          <span className="text-sm font-bold text-slate-900 dark:text-white">
+            {pt.value} {selectedMetricLabel}
+          </span>
+          <span
+            className="font-semibold whitespace-nowrap"
+            style={{ color: pt.isAboveAvg ? aboveBarFill : belowBarFill }}
+          >
+            {deltaPrefix}
+            {pt.deltaFromAvg.toFixed(1)}
+          </span>
+        </div>
+        <p className="mt-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+          {seasonLabel} Avg: {pt.baseline.toFixed(1)}
+        </p>
+      </div>,
+      document.body
+    );
+  };
 
+  const renderWorkloadPopup = (pt: WorkloadEvaluationPoint) => {
+    const praTotal = pt.pts + pt.reb + pt.ast;
+    return createPortal(
+      <div
+        data-testid="workload-stats-popup"
+        className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 pointer-events-none rounded-xl border border-slate-200 dark:border-white/15 bg-white/95 dark:bg-[#121821]/95 backdrop-blur-md px-4 py-3.5 shadow-2xl text-xs w-[min(92vw,310px)] sm:w-[320px]"
+      >
+        <div className="flex items-center justify-between gap-2.5">
+          <span className="font-semibold text-sm text-slate-900 dark:text-white">
+            {pt.matchupLabel}
+          </span>
+          <span
+            className="font-mono text-[10px] font-bold uppercase"
+            style={{ color: pt.isBackToBack ? b2bAccent : axisColor }}
+          >
+            {pt.isBackToBack ? 'BACK-TO-BACK' : pt.restLabel}
+          </span>
+        </div>
+        <p className="mt-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+          {pt.date} · {pt.result} {pt.score}
+        </p>
+
+        <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-white/10 grid grid-cols-4 gap-2 text-center font-mono tabular-nums">
+          <div>
+            <p className="text-base font-bold leading-tight" style={{ color: ptsBarFill }}>
+              {pt.pts}
+            </p>
+            <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">PTS</p>
+          </div>
+          <div>
+            <p className="text-base font-bold leading-tight" style={{ color: rebBarFill }}>
+              {pt.reb}
+            </p>
+            <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">REB</p>
+          </div>
+          <div>
+            <p className="text-base font-bold leading-tight" style={{ color: astBarFill }}>
+              {pt.ast}
+            </p>
+            <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">AST</p>
+          </div>
+          <div>
+            <p className="text-base font-bold leading-tight text-slate-900 dark:text-white">
+              {praTotal}
+            </p>
+            <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">PRA</p>
+          </div>
+        </div>
+
+        <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-white/10 grid grid-cols-2 gap-x-4 gap-y-1 font-mono tabular-nums">
+          <span className="text-slate-500 dark:text-slate-400">Plus/Minus</span>
+          <span
+            className="text-right font-bold"
+            style={{ color: pt.plusMinus >= 0 ? aboveBarFill : belowBarFill }}
+          >
+            {formatSigned(pt.plusMinus)}
+          </span>
+
+          <span className="text-slate-500 dark:text-slate-400">Minutes</span>
+          <span className="text-right font-bold" style={{ color: minLineStroke }}>
+            {pt.min} MIN
+          </span>
+
+          <span className="text-slate-500 dark:text-slate-400">Days Rest</span>
+          <span
+            className="text-right font-semibold text-slate-700 dark:text-slate-300"
+            style={{ color: pt.isBackToBack ? b2bAccent : undefined }}
+          >
+            {pt.isBackToBack
+              ? '0 Days (B2B)'
+              : typeof pt.daysRest === 'number'
+                ? pt.daysRest === 1
+                  ? '1 Day'
+                  : `${pt.daysRest} Days`
+                : '—'}
+          </span>
+        </div>
+      </div>,
+      document.body
+    );
+  };
+
+  return (
+    <div className="space-y-4">
       {/* Player Profile Header Card */}
-      <section className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-4 min-w-0">
+      <section className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] px-4 py-3.5 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3.5 min-w-0">
           <PlayerAvatar
             team={player.team}
             jersey={player.jersey}
@@ -180,15 +326,31 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
             >
               {player.name}
             </h1>
-            <p className="mt-1.5 text-xs sm:text-sm text-slate-500 dark:text-slate-400 truncate">
+            <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400 truncate">
               {teamInfo ? `${teamInfo.city} ${teamInfo.name}` : player.team} · {player.position} · #{player.jersey} · Age {player.age} · {player.height} · {player.weight} lbs
               {player.dataSource === 'espn' ? ' · Live ESPN Stats' : ''}
             </p>
           </div>
         </div>
+
+        <button
+          type="button"
+          onClick={() => onToggleFavorite(player.id)}
+          aria-label={isFavorite ? `Remove ${player.name} from watchlist` : `Watch ${player.name}`}
+          aria-pressed={isFavorite}
+          title={isFavorite ? 'Watching' : 'Watch Player'}
+          data-testid="player-header-watch-star"
+          className={`w-10 h-10 shrink-0 rounded-lg inline-flex items-center justify-center transition-colors ${
+            isFavorite
+              ? 'text-[#EA580C] hover:bg-[#EA580C]/10'
+              : 'text-slate-400 dark:text-slate-500 hover:text-[#EA580C] hover:bg-slate-100 dark:hover:bg-white/5'
+          }`}
+        >
+          <Star className={`w-5 h-5 ${isFavorite ? 'fill-current' : ''}`} aria-hidden="true" />
+        </button>
       </section>
 
-      <div className="space-y-6">
+      <div className="space-y-4">
         {isLoadingDetails && (
           <p className="text-xs font-mono text-[#EA580C]">
             Syncing multi-season ESPN career averages and last 20 game logs...
@@ -231,117 +393,198 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
             </div>
           )}
 
-          {/* Season vs Career Summary Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-            {[
-              { label: `${seasonLabel} PPG`, val: player.seasonStats.ppg.toFixed(1), sub: `Career ${player.careerStats.ppg.toFixed(1)}` },
-              { label: `${seasonLabel} RPG`, val: player.seasonStats.rpg.toFixed(1), sub: `Career ${player.careerStats.rpg.toFixed(1)}` },
-              { label: `${seasonLabel} APG`, val: player.seasonStats.apg.toFixed(1), sub: `Career ${player.careerStats.apg.toFixed(1)}` },
-              { label: 'True Shooting', val: `${player.seasonStats.tsPct.toFixed(1)}%`, sub: `FG ${player.seasonStats.fgPct.toFixed(1)}%` },
-              { label: 'PER', val: player.seasonStats.per.toFixed(1), sub: `USG ${player.seasonStats.usgPct.toFixed(1)}%` },
-              { label: 'Career Points', val: player.careerPointsTotal.toLocaleString(), sub: `High ${player.careerHighPts} pts` },
-            ].map((item) => (
-              <div
-                key={item.label}
-                className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-3.5"
-              >
-                <p className="text-xs text-slate-500 dark:text-slate-400">{item.label}</p>
-                <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
-                  {item.val}
+          {/* Compact Overview Row: Combined Season Avg + True Shooting & PER alongside equal-sized Multi-Season Historical Trend */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-stretch" data-testid="player-summary-strip">
+            {/* Window 1: Combined Season Avg, True Shooting & PER */}
+            <div
+              data-testid="season-avg-card"
+              className="h-[104px] rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] px-3 sm:px-3.5 py-2.5 flex flex-col justify-between"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  {seasonLabel} Avg
                 </p>
-                <p className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                  {item.sub}
-                </p>
+                <span className="text-[10px] sm:text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500 whitespace-nowrap">
+                  {player.seasonStats.gp} GP · 3P {player.seasonStats.threePct.toFixed(1)}%
+                </span>
               </div>
-            ))}
-          </div>
 
-          {/* Chart 1: Multi-Season Historical Trend */}
-          <section className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-5 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h3 className="font-display text-xl font-bold text-slate-900 dark:text-white">
-                  Multi-Season Historical Trend
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Season-by-season trajectory ({METRIC_LABELS[trendMetric]})
-                </p>
-              </div>
-              <div role="group" aria-label="Historical trend metric" className="flex flex-wrap gap-1">
-                {TREND_METRICS.map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setTrendMetric(m)}
-                    aria-pressed={trendMetric === m}
-                    className={`min-h-[34px] px-2.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                      trendMetric === m
-                        ? 'bg-[#EA580C] text-white'
-                        : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    {m === 'fgPct'
-                      ? 'FG%'
-                      : m === 'threePct'
-                        ? '3P%'
-                        : m === 'tsPct'
-                          ? 'TS%'
-                          : m.toUpperCase()}
-                  </button>
-                ))}
+              <div className="grid grid-cols-12 items-center gap-2">
+                {/* Season Averages: PPG / RPG / APG */}
+                <div className="col-span-7 grid grid-cols-3 gap-1.5 sm:gap-2 font-mono tabular-nums">
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-sans font-medium text-slate-500 dark:text-slate-400 leading-none">
+                      PPG
+                    </p>
+                    <p className="mt-1 text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-none">
+                      {player.seasonStats.ppg.toFixed(1)}
+                    </p>
+                    <p className="mt-1 text-[9.5px] sm:text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap leading-none">
+                      Car {player.careerStats.ppg.toFixed(1)}
+                    </p>
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-sans font-medium text-slate-500 dark:text-slate-400 leading-none">
+                      RPG
+                    </p>
+                    <p className="mt-1 text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-none">
+                      {player.seasonStats.rpg.toFixed(1)}
+                    </p>
+                    <p className="mt-1 text-[9.5px] sm:text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap leading-none">
+                      Car {player.careerStats.rpg.toFixed(1)}
+                    </p>
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-sans font-medium text-slate-500 dark:text-slate-400 leading-none">
+                      APG
+                    </p>
+                    <p className="mt-1 text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-none">
+                      {player.seasonStats.apg.toFixed(1)}
+                    </p>
+                    <p className="mt-1 text-[9.5px] sm:text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap leading-none">
+                      Car {player.careerStats.apg.toFixed(1)}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Efficiency: True Shooting & PER */}
+                <div
+                  data-testid="efficiency-card"
+                  className="col-span-5 border-l border-slate-200 dark:border-white/10 pl-2.5 sm:pl-3 grid grid-cols-2 gap-1.5 sm:gap-2 font-mono tabular-nums"
+                >
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-sans font-medium text-slate-500 dark:text-slate-400 leading-none truncate">
+                      <span className="sm:hidden">TS%</span>
+                      <span className="hidden sm:inline">True Shooting</span>
+                    </p>
+                    <p className="mt-1 text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-none">
+                      {player.seasonStats.tsPct.toFixed(1)}%
+                    </p>
+                    <p className="mt-1 text-[9.5px] sm:text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap leading-none">
+                      FG {player.seasonStats.fgPct.toFixed(1)}%
+                    </p>
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-sans font-medium text-slate-500 dark:text-slate-400 leading-none">
+                      PER
+                    </p>
+                    <p className="mt-1 text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-none">
+                      {player.seasonStats.per.toFixed(1)}
+                    </p>
+                    <p className="mt-1 text-[9.5px] sm:text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap leading-none">
+                      USG {player.seasonStats.usgPct.toFixed(1)}%
+                    </p>
+                  </div>
+                </div>
               </div>
             </div>
 
-            {player.history.length > 0 ? (
-              <div className="h-60 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={player.history} margin={{ top: 10, right: 16, left: -12, bottom: 0 }}>
-                    <defs>
-                      <linearGradient id="courtlineArea" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#EA580C" stopOpacity={0.35} />
-                        <stop offset="95%" stopColor="#EA580C" stopOpacity={0.02} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
-                    <XAxis dataKey="season" stroke={axisColor} fontSize={12} tickLine={false} axisLine={false} />
-                    <YAxis stroke={axisColor} fontSize={12} tickLine={false} axisLine={false} />
-                    <Tooltip contentStyle={tooltipStyle} />
-                    <Area
-                      type="monotone"
-                      dataKey={trendMetric}
-                      name={METRIC_LABELS[trendMetric]}
-                      stroke="#EA580C"
-                      strokeWidth={2.5}
-                      fill="url(#courtlineArea)"
-                      dot={{ r: 4, fill: '#EA580C', strokeWidth: 0 }}
-                      activeDot={{ r: 6 }}
-                      isAnimationActive={false}
-                    />
-                  </AreaChart>
-                </ResponsiveContainer>
+            {/* Window 2: Multi-Season Historical Trend (same size as Season Avg window) */}
+            <section
+              aria-label="Multi-Season Historical Trend"
+              data-testid="multi-season-trend-card"
+              className="h-[104px] rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] px-3 sm:px-3.5 pt-1.5 pb-1 sm:py-2.5 flex flex-col justify-between gap-0.5 sm:gap-1 overflow-hidden"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 shrink-0">
+                <h3 className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 leading-none truncate">
+                  Multi-Season Historical Trend
+                </h3>
+                <div
+                  role="group"
+                  aria-label="Historical trend metric"
+                  className="grid grid-cols-7 sm:flex sm:items-center gap-1 w-full sm:w-auto shrink-0"
+                >
+                  {TREND_METRICS.map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setTrendMetric(m)}
+                      aria-pressed={trendMetric === m}
+                      className={`h-[18px] sm:h-5 px-0.5 sm:px-1.5 text-[9.5px] sm:text-[10px] font-semibold rounded transition-colors whitespace-nowrap text-center leading-none ${
+                        trendMetric === m
+                          ? 'bg-[#EA580C] text-white'
+                          : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {m === 'fgPct'
+                        ? 'FG%'
+                        : m === 'threePct'
+                          ? '3P%'
+                          : m === 'tsPct'
+                            ? 'TS%'
+                            : m.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
               </div>
-            ) : (
-              <p className="text-xs text-slate-500 dark:text-slate-400 py-8 text-center">
-                No multi-season history recorded yet for this player.
-              </p>
-            )}
-          </section>
+
+              {player.history.length > 0 ? (
+                <div className="flex-1 min-h-0 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={player.history} margin={{ top: 2, right: 8, left: -2, bottom: isMobile ? 2 : 0 }}>
+                      <defs>
+                        <linearGradient id="courtlineArea" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="#EA580C" stopOpacity={0.3} />
+                          <stop offset="95%" stopColor="#EA580C" stopOpacity={0.02} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
+                      <XAxis
+                        dataKey="season"
+                        stroke={axisColor}
+                        fontSize={isMobile ? 8.5 : 9}
+                        height={isMobile ? 16 : 14}
+                        minTickGap={14}
+                        padding={{ left: 10, right: 10 }}
+                        tickLine={false}
+                        axisLine={false}
+                      />
+                      <YAxis
+                        stroke={axisColor}
+                        fontSize={isMobile ? 8.5 : 9}
+                        width={28}
+                        tickCount={isMobile ? 2 : 3}
+                        tickLine={false}
+                        axisLine={false}
+                      />
+                      <Tooltip contentStyle={tooltipStyle} />
+                      <Area
+                        type="monotone"
+                        dataKey={trendMetric}
+                        name={METRIC_LABELS[trendMetric]}
+                        stroke="#EA580C"
+                        strokeWidth={2}
+                        fill="url(#courtlineArea)"
+                        dot={{ r: 2.5, fill: '#EA580C', strokeWidth: 0 }}
+                        activeDot={{ r: 4 }}
+                        isAnimationActive={false}
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 my-auto text-center">
+                  No multi-season history yet.
+                </p>
+              )}
+            </section>
+          </div>
 
           {/* Chart 2: Rolling Last 20 / Last 10 Game Form vs Season Average */}
-          <section className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-3.5 sm:p-5 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <section className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-3 sm:p-5 space-y-3 sm:space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
               <div>
-                <h3 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+                <h3 className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
                   Last {windowedGames.length || gameWindow} Games Historical Form
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Dashed line marks {seasonLabel} average ({seasonBaseline.toFixed(1)})
+                <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+                  Dashed line: {seasonLabel} avg ({seasonBaseline.toFixed(1)})
                   {windowedGames.length > 0 && (
                     <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
                       {' '}
-                      · L{windowedGames.length} Avg: {windowSummary.ppg.toFixed(1)} PPG ·{' '}
-                      {windowSummary.rpg.toFixed(1)} RPG · {windowSummary.apg.toFixed(1)} APG ·{' '}
-                      {windowSummary.fgPct.toFixed(1)}% FG
+                      · L{windowedGames.length}: {windowSummary.ppg.toFixed(1)} PPG ·{' '}
+                      {windowSummary.rpg.toFixed(1)} RPG · {windowSummary.apg.toFixed(1)} APG
+                      <span className="hidden sm:inline"> · {windowSummary.fgPct.toFixed(1)}% FG</span>
                     </span>
                   )}
                 </p>
@@ -349,13 +592,13 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
 
               <div className="flex flex-wrap items-center gap-2">
                 <div role="group" aria-label="Game log window" className="inline-flex rounded-md bg-slate-100 dark:bg-white/5 p-0.5">
-                  {([20, 10] as const).map((w) => (
+                  {([10, 20] as const).map((w) => (
                     <button
                       key={w}
                       type="button"
-                      onClick={() => setGameWindow(w)}
+                      onClick={() => handleSelectGameWindow(w)}
                       aria-pressed={gameWindow === w}
-                      className={`min-h-[32px] px-2.5 text-xs font-semibold rounded transition-colors whitespace-nowrap ${
+                      className={`min-h-[36px] sm:min-h-[32px] px-2.5 text-xs font-semibold rounded transition-colors whitespace-nowrap ${
                         gameWindow === w
                           ? 'bg-[#EA580C] text-white'
                           : 'text-slate-600 dark:text-slate-300'
@@ -373,7 +616,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                       type="button"
                       onClick={() => setGameMetric(m.key)}
                       aria-pressed={gameMetric === m.key}
-                      className={`min-h-[34px] px-2.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                      className={`min-h-[36px] sm:min-h-[34px] px-2.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                         gameMetric === m.key
                           ? 'bg-slate-900 dark:bg-white text-white dark:text-[#0B0F14]'
                           : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300'
@@ -388,8 +631,8 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
 
             {gameChartData.length > 0 ? (
               <>
-                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-[11px] font-mono text-slate-600 dark:text-slate-400">
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[10px] sm:text-[11px] font-mono text-slate-600 dark:text-slate-400">
+                  <div className="flex flex-wrap items-center gap-x-3 sm:gap-x-4 gap-y-1">
                     <span className="inline-flex items-center gap-1.5">
                       <span
                         className="inline-block w-2.5 h-2.5 rounded-xs"
@@ -397,7 +640,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                         aria-hidden="true"
                       />
                       <span className="text-slate-800 dark:text-slate-200 font-semibold">
-                        Above Avg ({aboveAvgCount})
+                        Above ({aboveAvgCount})
                       </span>
                     </span>
                     <span className="inline-flex items-center gap-1.5">
@@ -407,39 +650,49 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                         aria-hidden="true"
                       />
                       <span className="text-slate-800 dark:text-slate-200 font-semibold">
-                        Below Avg ({belowAvgCount})
+                        Below ({belowAvgCount})
                       </span>
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <span
-                        className="inline-block w-4 border-t-2 border-dashed"
+                        className="inline-block w-3.5 sm:w-4 border-t-2 border-dashed"
                         style={{ borderColor: avgLineStroke }}
                         aria-hidden="true"
                       />
                       <span>Avg ({seasonBaseline.toFixed(1)})</span>
                     </span>
                   </div>
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2 sm:gap-3">
                     <span className="font-semibold" style={{ color: homeTickColor }}>
-                      HOME
+                      {isMobile ? 'H' : 'HOME'}
                     </span>
                     <span className="text-slate-400 dark:text-slate-600">/</span>
                     <span className="font-semibold" style={{ color: awayTickColor }}>
-                      AWAY
+                      {isMobile ? 'A' : 'AWAY'}
                     </span>
                   </div>
                 </div>
 
-                <div className="overflow-x-auto pb-1">
+                {isMobile && chartLayout.requiresHorizontalScroll && (
+                  <div className="flex items-center justify-end text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                    <span>Swipe chart ← →</span>
+                  </div>
+                )}
+
+                <div
+                  data-testid="historical-form-chart-scroll"
+                  className={chartLayout.requiresHorizontalScroll ? 'overflow-x-auto touch-pan-x pb-1 -mx-1 px-1' : 'pb-1'}
+                >
                   <div
-                    className={`h-64 ${
-                      gameChartData.length > 10
-                        ? 'min-w-[680px] sm:min-w-0 w-full'
-                        : 'min-w-[340px] sm:min-w-0 w-full'
-                    }`}
+                    className="h-56 sm:h-64 w-full"
+                    style={chartLayout.minWidthPx ? { minWidth: `${chartLayout.minWidthPx}px` } : undefined}
                   >
                     <ResponsiveContainer width="100%" height="100%">
-                      <ComposedChart data={gameChartData} margin={{ top: 10, right: 12, left: -4, bottom: 18 }}>
+                      <ComposedChart
+                        data={gameChartData}
+                        barCategoryGap={chartLayout.formChart.barCategoryGap}
+                        margin={chartLayout.formChart.margin}
+                      >
                         <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
                         <XAxis
                           dataKey="key"
@@ -447,7 +700,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                           tickLine={false}
                           axisLine={false}
                           interval={0}
-                          height={40}
+                          height={chartLayout.formChart.xAxisHeight}
                           tick={(tickProps: {
                             x?: string | number;
                             y?: string | number;
@@ -461,79 +714,58 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                               <g transform={`translate(${x},${y})`}>
                                 <text
                                   x={0}
-                                  y={12}
+                                  y={13}
                                   textAnchor="middle"
                                   fill={opponentTickColor}
-                                  fontSize={10}
-                                  fontWeight={600}
+                                  fontSize={chartLayout.formChart.xTickFontSize}
+                                  fontWeight={700}
                                   fontFamily="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
                                 >
                                   {pt.opponent}
                                 </text>
                                 <text
                                   x={0}
-                                  y={25}
+                                  y={isMobile ? 27 : 28}
                                   textAnchor="middle"
                                   fill={pt.home ? homeTickColor : awayTickColor}
-                                  fontSize={8}
+                                  fontSize={chartLayout.formChart.subTickFontSize}
                                   fontWeight={700}
                                   fontFamily="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
                                 >
-                                  {pt.home ? 'HOME' : 'AWAY'}
+                                  {chartLayout.formChart.compactVenueLabel
+                                    ? pt.home
+                                      ? 'H'
+                                      : 'A'
+                                    : pt.home
+                                      ? 'HOME'
+                                      : 'AWAY'}
                                 </text>
                               </g>
                             );
                           }}
                         />
-                        <YAxis width={34} stroke={axisColor} fontSize={11} tickLine={false} axisLine={false} />
+                        <YAxis
+                          width={chartLayout.formChart.yAxisWidth}
+                          stroke={axisColor}
+                          fontSize={chartLayout.formChart.axisFontSize}
+                          tickLine={false}
+                          axisLine={false}
+                        />
                         <Tooltip
                           cursor={{ fill: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.04)' }}
-                          wrapperStyle={{ zIndex: 20 }}
+                          wrapperStyle={{ pointerEvents: 'none', zIndex: 50 }}
                           content={({ active, payload }) => {
-                            if (!active || !payload?.length) return null;
+                            if (!active || !payload?.length || typeof document === 'undefined') return null;
                             const pt = payload[0]?.payload as HistoricalFormPoint | undefined;
                             if (!pt) return null;
-                            const deltaPrefix = pt.deltaFromAvg >= 0 ? '+' : '';
-                            return (
-                              <div className="rounded-lg border border-slate-200 dark:border-white/12 bg-white dark:bg-[#121821] px-2.5 py-2 shadow-lg text-xs max-w-[200px]">
-                                <div className="flex items-center justify-between gap-2.5">
-                                  <span className="font-semibold text-slate-900 dark:text-white">
-                                    {pt.matchupLabel}
-                                  </span>
-                                  <span
-                                    className="font-mono text-[10px] font-bold uppercase"
-                                    style={{ color: pt.home ? homeTickColor : awayTickColor }}
-                                  >
-                                    {pt.venueLabel}
-                                  </span>
-                                </div>
-                                <p className="mt-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                                  {pt.result} {pt.score}
-                                </p>
-                                <div className="mt-1.5 pt-1.5 border-t border-slate-100 dark:border-white/10 flex items-baseline justify-between gap-3 font-mono tabular-nums">
-                                  <span className="font-bold text-slate-900 dark:text-white">
-                                    {pt.value} {selectedMetricLabel}
-                                  </span>
-                                  <span
-                                    className="font-semibold whitespace-nowrap"
-                                    style={{ color: pt.isAboveAvg ? aboveBarFill : belowBarFill }}
-                                  >
-                                    {deltaPrefix}
-                                    {pt.deltaFromAvg.toFixed(1)}
-                                  </span>
-                                </div>
-                                <p className="mt-0.5 text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                                  {seasonLabel} Avg: {pt.baseline.toFixed(1)}
-                                </p>
-                              </div>
-                            );
+                            return renderHistoricalPopup(pt);
                           }}
                         />
                         <Bar
                           dataKey="value"
                           name={selectedMetricLabel}
                           radius={[4, 4, 0, 0]}
-                          maxBarSize={24}
+                          maxBarSize={chartLayout.formChart.maxBarSize}
                           isAnimationActive={false}
                         >
                           {gameChartData.map((entry) => (
@@ -556,7 +788,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
 
                 {/* Full Scrollable Last-20 Game Log Table */}
                 <div className="overflow-x-auto max-h-96 overflow-y-auto pt-2 border-t border-slate-100 dark:border-white/8">
-                  <table className="w-full min-w-[540px] text-xs">
+                  <table className="w-full min-w-[600px] text-xs">
                     <thead className="sticky top-0 bg-white dark:bg-[#121821]">
                       <tr className="text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-white/8">
                         <th className="py-2 pr-2 text-left font-mono font-medium">#</th>
@@ -564,6 +796,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                         <th className="py-2 px-2 text-left font-medium">Matchup</th>
                         <th className="py-2 px-2 text-left font-medium">Result</th>
                         <th className="py-2 px-2 text-right font-mono font-medium">MIN</th>
+                        <th className="py-2 px-2 text-right font-mono font-medium">+/-</th>
                         <th className="py-2 px-2 text-right font-mono font-medium">PTS</th>
                         <th className="py-2 px-2 text-right font-mono font-medium">REB</th>
                         <th className="py-2 px-2 text-right font-mono font-medium">AST</th>
@@ -577,7 +810,14 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                       {[...windowedGames].reverse().map((g, idx) => (
                         <tr key={`${g.gameId}-${idx}`}>
                           <td className="py-2 pr-2 text-slate-400">{idx + 1}</td>
-                          <td className="py-2 px-2 font-sans text-slate-600 dark:text-slate-400 whitespace-nowrap">{g.date}</td>
+                          <td className="py-2 px-2 font-sans text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                            <span>{g.date}</span>
+                            {g.isBackToBack && (
+                              <span className="ml-1.5 font-mono text-[10px] font-bold uppercase text-amber-600 dark:text-amber-400">
+                                B2B
+                              </span>
+                            )}
+                          </td>
                           <td className="py-2 px-2 font-sans font-medium text-slate-900 dark:text-slate-200 whitespace-nowrap">
                             {g.home ? 'vs' : '@'} {g.opponent}
                           </td>
@@ -591,6 +831,17 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                             {g.result} {g.score}
                           </td>
                           <td className="py-2 px-2 text-right text-slate-600 dark:text-slate-400">{g.min}</td>
+                          <td
+                            className={`py-2 px-2 text-right font-semibold ${
+                              g.plusMinus > 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : g.plusMinus < 0
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {formatSigned(g.plusMinus)}
+                          </td>
                           <td className="py-2 px-2 text-right font-bold text-slate-900 dark:text-white">{g.pts}</td>
                           <td className="py-2 px-2 text-right text-slate-700 dark:text-slate-300">{g.reb}</td>
                           <td className="py-2 px-2 text-right text-slate-700 dark:text-slate-300">{g.ast}</td>
@@ -612,6 +863,426 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
               <p className="text-xs text-slate-500 dark:text-slate-400 py-6 text-center">
                 {isLoadingDetails
                   ? 'Loading last 20 ESPN game logs...'
+                  : 'No recent regular-season games logged yet.'}
+              </p>
+            )}
+          </section>
+
+          {/* Chart 3: Workload, +/- & Back-to-Back Evaluation */}
+          <section
+            aria-label="Workload, plus-minus, and back-to-back evaluation"
+            className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-3 sm:p-5 space-y-3 sm:space-y-4"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
+              <div>
+                <h3 className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
+                  Workload, +/- &amp; Back-to-Back Evaluation
+                </h3>
+                <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+                  Stacked PTS/REB/AST with +/- trend, minutes below opponent, and B2B splits across the last{' '}
+                  {workloadChartData.length || gameWindow} games
+                </p>
+              </div>
+              <div role="group" aria-label="Workload evaluation window" className="inline-flex rounded-md bg-slate-100 dark:bg-white/5 p-0.5 self-start sm:self-auto">
+                {([10, 20] as const).map((w) => (
+                  <button
+                    key={w}
+                    type="button"
+                    onClick={() => handleSelectGameWindow(w)}
+                    aria-pressed={gameWindow === w}
+                    className={`min-h-[36px] sm:min-h-[32px] px-2.5 text-xs font-semibold rounded transition-colors whitespace-nowrap ${
+                      gameWindow === w
+                        ? 'bg-[#EA580C] text-white'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Last {w}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {workloadChartData.length > 0 ? (
+              <>
+                {/* B2B vs Rested Summary Split Strip */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" data-testid="workload-split-strip">
+                  <div className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-[#0D1219] p-3 flex flex-col justify-between">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                        Back-to-Back ({b2bSplits.b2bGames} GP)
+                      </p>
+                      {b2bSplits.plusMinusDelta !== null && (
+                        <span
+                          className={`font-mono text-[10px] font-bold tabular-nums ${
+                            b2bSplits.plusMinusDelta >= 0
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {formatSigned(b2bSplits.plusMinusDelta, 1)} +/-
+                        </span>
+                      )}
+                    </div>
+                    {b2bSplits.b2b ? (
+                      <>
+                        <div className="mt-1.5 grid grid-cols-3 gap-2 font-mono tabular-nums">
+                          <div>
+                            <p className="text-base font-bold text-slate-900 dark:text-white leading-tight">
+                              {b2bSplits.b2b.ppg.toFixed(1)}
+                            </p>
+                            <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">PPG</p>
+                          </div>
+                          <div>
+                            <p className="text-base font-bold text-slate-900 dark:text-white leading-tight">
+                              {b2bSplits.b2b.rpg.toFixed(1)}
+                            </p>
+                            <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">RPG</p>
+                          </div>
+                          <div>
+                            <p className="text-base font-bold text-slate-900 dark:text-white leading-tight">
+                              {b2bSplits.b2b.apg.toFixed(1)}
+                            </p>
+                            <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">APG</p>
+                          </div>
+                        </div>
+                        <p className="mt-1.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                          {b2bSplits.b2b.mpg.toFixed(1)} MIN ·{' '}
+                          <span
+                            className={
+                              b2bSplits.b2b.avgPlusMinus >= 0
+                                ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                                : 'text-rose-600 dark:text-rose-400 font-semibold'
+                            }
+                          >
+                            {formatSigned(b2bSplits.b2b.avgPlusMinus, 1)} +/-
+                          </span>
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="mt-1.5 font-mono text-xl font-bold text-slate-400 dark:text-slate-500">
+                          —
+                        </p>
+                        <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          No B2B games in window
+                        </p>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-[#0D1219] p-3 flex flex-col justify-between">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                        Rested Games ({b2bSplits.restedGames} GP)
+                      </p>
+                      {b2bSplits.ppgDelta !== null && (
+                        <span
+                          className={`font-mono text-[10px] font-semibold tabular-nums ${
+                            b2bSplits.ppgDelta >= 0
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          B2B {formatSigned(b2bSplits.ppgDelta, 1)} PTS
+                        </span>
+                      )}
+                    </div>
+                    {b2bSplits.rested ? (
+                      <>
+                        <div className="mt-1.5 grid grid-cols-3 gap-2 font-mono tabular-nums">
+                          <div>
+                            <p className="text-base font-bold text-slate-900 dark:text-white leading-tight">
+                              {b2bSplits.rested.ppg.toFixed(1)}
+                            </p>
+                            <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">PPG</p>
+                          </div>
+                          <div>
+                            <p className="text-base font-bold text-slate-900 dark:text-white leading-tight">
+                              {b2bSplits.rested.rpg.toFixed(1)}
+                            </p>
+                            <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">RPG</p>
+                          </div>
+                          <div>
+                            <p className="text-base font-bold text-slate-900 dark:text-white leading-tight">
+                              {b2bSplits.rested.apg.toFixed(1)}
+                            </p>
+                            <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">APG</p>
+                          </div>
+                        </div>
+                        <p className="mt-1.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                          {b2bSplits.rested.mpg.toFixed(1)} MIN ·{' '}
+                          <span
+                            className={
+                              b2bSplits.rested.avgPlusMinus >= 0
+                                ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                                : 'text-rose-600 dark:text-rose-400 font-semibold'
+                            }
+                          >
+                            {formatSigned(b2bSplits.rested.avgPlusMinus, 1)} +/-
+                          </span>
+                        </p>
+                      </>
+                    ) : (
+                      <p className="mt-1.5 font-mono text-xl font-bold text-slate-400">—</p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Legend Strip */}
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[10px] sm:text-[11px] font-mono text-slate-600 dark:text-slate-400">
+                  <div className="flex flex-wrap items-center gap-x-3 sm:gap-x-4 gap-y-1">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span
+                        className="inline-block w-2.5 h-2.5 rounded-xs"
+                        style={{ backgroundColor: ptsBarFill }}
+                        aria-hidden="true"
+                      />
+                      <span className="text-slate-800 dark:text-slate-200 font-semibold">
+                        {isMobile ? 'PTS' : 'Points (PTS)'}
+                      </span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span
+                        className="inline-block w-2.5 h-2.5 rounded-xs"
+                        style={{ backgroundColor: rebBarFill }}
+                        aria-hidden="true"
+                      />
+                      <span className="text-slate-800 dark:text-slate-200 font-semibold">
+                        {isMobile ? 'REB' : 'Rebounds (REB)'}
+                      </span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span
+                        className="inline-block w-2.5 h-2.5 rounded-xs"
+                        style={{ backgroundColor: astBarFill }}
+                        aria-hidden="true"
+                      />
+                      <span className="text-slate-800 dark:text-slate-200 font-semibold">
+                        {isMobile ? 'AST' : 'Assists (AST)'}
+                      </span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span
+                        className="inline-block w-3.5 sm:w-4 border-t-2"
+                        style={{ borderColor: pmLineStroke }}
+                        aria-hidden="true"
+                      />
+                      <span className="text-slate-800 dark:text-slate-200 font-semibold">
+                        {isMobile ? '+/-' : 'Plus/Minus (+/-)'}
+                      </span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span
+                        className="inline-block w-2.5 h-2.5 rounded-full border-2"
+                        style={{ borderColor: b2bAccent, backgroundColor: b2bAccent }}
+                        aria-hidden="true"
+                      />
+                      <span className="font-semibold" style={{ color: b2bAccent }}>
+                        {isMobile ? 'B2B' : 'Back-to-Back (B2B)'}
+                      </span>
+                    </span>
+                  </div>
+                  <span className="hidden sm:inline text-[11px] text-slate-500 dark:text-slate-400">
+                    Left Axis: PTS+REB+AST · Right Axis: +/-
+                  </span>
+                </div>
+
+                {isMobile && (
+                  <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                    <span>L: PTS+REB+AST · R: +/-</span>
+                    {chartLayout.requiresHorizontalScroll && <span>Swipe chart ← →</span>}
+                  </div>
+                )}
+
+                {/* Dual-Axis ComposedChart: Stacked PTS/REB/AST Bars + +/- Line + Minutes Below Opponent */}
+                <div
+                  data-testid="workload-chart-scroll"
+                  className={chartLayout.requiresHorizontalScroll ? 'overflow-x-auto touch-pan-x pb-1 -mx-1 px-1' : 'pb-1'}
+                >
+                  <div
+                    className="h-64 sm:h-80 w-full"
+                    style={chartLayout.minWidthPx ? { minWidth: `${chartLayout.minWidthPx}px` } : undefined}
+                  >
+                    <ResponsiveContainer width="100%" height="100%">
+                      <ComposedChart
+                        data={workloadChartData}
+                        barCategoryGap={chartLayout.workloadChart.barCategoryGap}
+                        margin={chartLayout.workloadChart.margin}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
+                        <XAxis
+                          dataKey="key"
+                          stroke={axisColor}
+                          tickLine={false}
+                          axisLine={false}
+                          interval={0}
+                          height={chartLayout.workloadChart.xAxisHeight}
+                          tick={(tickProps: {
+                            x?: string | number;
+                            y?: string | number;
+                            payload?: { value?: string | number };
+                          }) => {
+                            const { x = 0, y = 0, payload } = tickProps;
+                            const key = payload?.value !== undefined ? String(payload.value) : '';
+                            const pt = key ? workloadLookup.get(key) : undefined;
+                            if (!pt) return <g />;
+                            return (
+                              <g transform={`translate(${x},${y})`}>
+                                <text
+                                  x={0}
+                                  y={isMobile ? 12 : 13}
+                                  textAnchor="middle"
+                                  fill={opponentTickColor}
+                                  fontSize={chartLayout.workloadChart.xTickFontSize}
+                                  fontWeight={700}
+                                  fontFamily="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+                                >
+                                  {pt.opponent}
+                                </text>
+                                <text
+                                  x={0}
+                                  y={isMobile ? 26 : 28}
+                                  textAnchor="middle"
+                                  fill={minLineStroke}
+                                  fontSize={chartLayout.workloadChart.minTickFontSize}
+                                  fontWeight={600}
+                                  fontFamily="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+                                >
+                                  {pt.min}m
+                                </text>
+                                <text
+                                  x={0}
+                                  y={isMobile ? 39 : 42}
+                                  textAnchor="middle"
+                                  fill={pt.isBackToBack ? b2bAccent : restMutedColor}
+                                  fontSize={chartLayout.workloadChart.restTickFontSize}
+                                  fontWeight={pt.isBackToBack ? 800 : 600}
+                                  fontFamily="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+                                >
+                                  {pt.restShortTag}
+                                </text>
+                              </g>
+                            );
+                          }}
+                        />
+                        <YAxis
+                          yAxisId="left"
+                          width={chartLayout.workloadChart.leftYAxisWidth}
+                          stroke={axisColor}
+                          fontSize={chartLayout.workloadChart.axisFontSize}
+                          tickLine={false}
+                          axisLine={false}
+                        />
+                        <YAxis
+                          yAxisId="right"
+                          orientation="right"
+                          width={chartLayout.workloadChart.rightYAxisWidth}
+                          domain={plusMinusDomain}
+                          stroke={pmLineStroke}
+                          fontSize={chartLayout.workloadChart.axisFontSize}
+                          tickLine={false}
+                          axisLine={false}
+                          tickFormatter={(val: number) => (val > 0 ? `+${val}` : String(val))}
+                        />
+                        <Tooltip
+                          cursor={{ fill: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.04)' }}
+                          wrapperStyle={{ pointerEvents: 'none', zIndex: 50 }}
+                          content={({ active, payload }) => {
+                            if (!active || !payload?.length || typeof document === 'undefined') return null;
+                            const pt = payload[0]?.payload as WorkloadEvaluationPoint | undefined;
+                            if (!pt) return null;
+                            return renderWorkloadPopup(pt);
+                          }}
+                        />
+                        <ReferenceLine
+                          yAxisId="right"
+                          y={0}
+                          stroke={avgLineStroke}
+                          strokeDasharray="4 4"
+                          strokeWidth={1.25}
+                        />
+                        <Bar
+                          yAxisId="left"
+                          dataKey="pts"
+                          stackId="box"
+                          name="Points"
+                          fill={ptsBarFill}
+                          maxBarSize={chartLayout.workloadChart.maxBarSize}
+                          isAnimationActive={false}
+                        />
+                        <Bar
+                          yAxisId="left"
+                          dataKey="reb"
+                          stackId="box"
+                          name="Rebounds"
+                          fill={rebBarFill}
+                          maxBarSize={chartLayout.workloadChart.maxBarSize}
+                          isAnimationActive={false}
+                        />
+                        <Bar
+                          yAxisId="left"
+                          dataKey="ast"
+                          stackId="box"
+                          name="Assists"
+                          fill={astBarFill}
+                          radius={[4, 4, 0, 0]}
+                          maxBarSize={chartLayout.workloadChart.maxBarSize}
+                          isAnimationActive={false}
+                        />
+                        <Line
+                          yAxisId="right"
+                          type="monotone"
+                          dataKey="plusMinus"
+                          name="Plus/Minus"
+                          stroke={pmLineStroke}
+                          strokeWidth={2}
+                          isAnimationActive={false}
+                          activeDot={{ r: 5.5, strokeWidth: 2, stroke: isDark ? '#0B0F14' : '#FFFFFF' }}
+                          dot={(dotProps: {
+                            cx?: number;
+                            cy?: number;
+                            payload?: WorkloadEvaluationPoint;
+                          }) => {
+                            const { cx, cy, payload } = dotProps;
+                            if (typeof cx !== 'number' || typeof cy !== 'number' || !payload) {
+                              return <g key={`empty-${cx}-${cy}`} />;
+                            }
+                            const fill = payload.plusMinus >= 0 ? aboveBarFill : belowBarFill;
+                            if (payload.isBackToBack) {
+                              return (
+                                <circle
+                                  key={`b2b-dot-${payload.key}`}
+                                  cx={cx}
+                                  cy={cy}
+                                  r={chartLayout.workloadChart.b2bDotRadius}
+                                  fill={fill}
+                                  stroke={b2bAccent}
+                                  strokeWidth={2}
+                                />
+                              );
+                            }
+                            return (
+                              <circle
+                                key={`rest-dot-${payload.key}`}
+                                cx={cx}
+                                cy={cy}
+                                r={chartLayout.workloadChart.dotRadius}
+                                fill={fill}
+                                stroke={isDark ? '#121821' : '#FFFFFF'}
+                                strokeWidth={1.5}
+                              />
+                            );
+                          }}
+                        />
+                      </ComposedChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <p className="text-xs text-slate-500 dark:text-slate-400 py-6 text-center">
+                {isLoadingDetails
+                  ? 'Loading workload, +/- and back-to-back game logs...'
                   : 'No recent regular-season games logged yet.'}
               </p>
             )}

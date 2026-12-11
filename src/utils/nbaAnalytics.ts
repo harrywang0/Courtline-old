@@ -67,6 +67,53 @@ export interface HistoricalFormPoint {
   isAboveAvg: boolean;
 }
 
+export interface WorkloadEvaluationPoint {
+  key: string;
+  opponent: string;
+  home: boolean;
+  matchupLabel: string;
+  date: string;
+  result: 'W' | 'L';
+  score: string;
+  min: number;
+  pts: number;
+  reb: number;
+  ast: number;
+  plusMinus: number;
+  isBackToBack: boolean;
+  daysRest: number | null;
+  restShortTag: string;
+  restLabel: string;
+  ptsPer36: number;
+  impactScore: number;
+}
+
+export interface RestSplitMetrics {
+  gp: number;
+  ppg: number;
+  rpg: number;
+  apg: number;
+  mpg: number;
+  avgPlusMinus: number;
+  fgPct: number;
+  ptsPer36: number;
+  avgDaysRest: number | null;
+}
+
+export interface BackToBackSplitSummary {
+  totalGames: number;
+  b2bGames: number;
+  restedGames: number;
+  overall: RestSplitMetrics;
+  b2b: RestSplitMetrics | null;
+  rested: RestSplitMetrics | null;
+  ppgDelta: number | null;
+  rpgDelta: number | null;
+  apgDelta: number | null;
+  mpgDelta: number | null;
+  plusMinusDelta: number | null;
+}
+
 export interface PlayerVsTeamRow {
   key: string;
   label: string;
@@ -343,6 +390,137 @@ export function buildHistoricalFormSeries(
       isAboveAvg,
     };
   });
+}
+
+function formatRestTags(isBackToBack: boolean, daysRest: number | null | undefined): {
+  restShortTag: string;
+  restLabel: string;
+} {
+  if (isBackToBack) {
+    return { restShortTag: 'B2B', restLabel: 'Back-to-Back (0d rest)' };
+  }
+  if (typeof daysRest === 'number' && daysRest >= 1) {
+    return {
+      restShortTag: `${daysRest}D`,
+      restLabel: daysRest === 1 ? '1 day rest' : `${daysRest} days rest`,
+    };
+  }
+  return { restShortTag: 'REST', restLabel: 'Rested' };
+}
+
+export function buildWorkloadEvaluationSeries(
+  games: GameLogEntry[]
+): WorkloadEvaluationPoint[] {
+  return games.map((g, idx) => {
+    const isBackToBack = Boolean(g.isBackToBack);
+    const daysRest = g.daysRest ?? (isBackToBack ? 0 : null);
+    const { restShortTag, restLabel } = formatRestTags(isBackToBack, daysRest);
+    const ptsPer36 = g.min > 0 ? round1((g.pts / g.min) * 36) : 0;
+    const impactScore = round1(
+      g.pts +
+        0.7 * g.reb +
+        0.8 * g.ast +
+        1.2 * g.stl +
+        1.0 * g.blk -
+        0.9 * g.tov +
+        0.35 * g.plusMinus
+    );
+
+    return {
+      key: `${g.gameId}-wl-${idx}`,
+      opponent: g.opponent,
+      home: g.home,
+      matchupLabel: `${g.home ? 'vs' : '@'} ${g.opponent}`,
+      date: g.date,
+      result: g.result,
+      score: g.score,
+      min: g.min,
+      pts: g.pts,
+      reb: g.reb,
+      ast: g.ast,
+      plusMinus: g.plusMinus,
+      isBackToBack,
+      daysRest,
+      restShortTag,
+      restLabel,
+      ptsPer36,
+      impactScore,
+    };
+  });
+}
+
+function summarizeRestBucket(games: GameLogEntry[]): RestSplitMetrics {
+  const gp = games.length;
+  if (gp === 0) {
+    return {
+      gp: 0,
+      ppg: 0,
+      rpg: 0,
+      apg: 0,
+      mpg: 0,
+      avgPlusMinus: 0,
+      fgPct: 0,
+      ptsPer36: 0,
+      avgDaysRest: null,
+    };
+  }
+  let pts = 0;
+  let reb = 0;
+  let ast = 0;
+  let min = 0;
+  let pm = 0;
+  let fgm = 0;
+  let fga = 0;
+  let restSum = 0;
+  let restCount = 0;
+  for (const g of games) {
+    pts += g.pts;
+    reb += g.reb;
+    ast += g.ast;
+    min += g.min;
+    pm += g.plusMinus;
+    fgm += g.fgm;
+    fga += g.fga;
+    const restVal = typeof g.daysRest === 'number' ? g.daysRest : g.isBackToBack ? 0 : null;
+    if (restVal !== null) {
+      restSum += restVal;
+      restCount += 1;
+    }
+  }
+  return {
+    gp,
+    ppg: round1(pts / gp),
+    rpg: round1(reb / gp),
+    apg: round1(ast / gp),
+    mpg: round1(min / gp),
+    avgPlusMinus: round1(pm / gp),
+    fgPct: fga > 0 ? round1((fgm / fga) * 100) : 0,
+    ptsPer36: min > 0 ? round1((pts / min) * 36) : 0,
+    avgDaysRest: restCount > 0 ? round1(restSum / restCount) : null,
+  };
+}
+
+export function computeBackToBackSplits(games: GameLogEntry[]): BackToBackSplitSummary {
+  const b2bList = games.filter((g) => Boolean(g.isBackToBack));
+  const restedList = games.filter((g) => !g.isBackToBack);
+
+  const overall = summarizeRestBucket(games);
+  const b2b = b2bList.length > 0 ? summarizeRestBucket(b2bList) : null;
+  const rested = restedList.length > 0 ? summarizeRestBucket(restedList) : null;
+
+  return {
+    totalGames: games.length,
+    b2bGames: b2bList.length,
+    restedGames: restedList.length,
+    overall,
+    b2b,
+    rested,
+    ppgDelta: b2b && rested ? round1(b2b.ppg - rested.ppg) : null,
+    rpgDelta: b2b && rested ? round1(b2b.rpg - rested.rpg) : null,
+    apgDelta: b2b && rested ? round1(b2b.apg - rested.apg) : null,
+    mpgDelta: b2b && rested ? round1(b2b.mpg - rested.mpg) : null,
+    plusMinusDelta: b2b && rested ? round1(b2b.avgPlusMinus - rested.avgPlusMinus) : null,
+  };
 }
 
 const COMPATIBLE_POSITIONS: Record<Position, Position[]> = {

@@ -7,6 +7,8 @@ import {
   buildOpponentComparisonTrajectory,
   buildPlayerVsTeamComparisonRows,
   buildSeasonTrajectorySeries,
+  buildWorkloadEvaluationSeries,
+  computeBackToBackSplits,
   computeRadarScores,
   computeRecentGamesSummary,
   detectBoxScoreMilestones,
@@ -456,5 +458,110 @@ test('getRecentGamesWindow and computeRecentGamesSummary compute exact last-6-ga
   const fromLocal = getLastOpponentGames(jokic, localOpp, null, 6);
   assert.ok(fromLocal.length >= 1);
   assert.ok(fromLocal.every((g) => g.opponent === localOpp));
+});
+
+test('buildWorkloadEvaluationSeries and computeBackToBackSplits evaluate +/-, minutes, and B2B fatigue splits', () => {
+  const sampleGames = [
+    {
+      gameId: 'g1',
+      date: 'Nov 10',
+      opponent: 'OKC',
+      home: true,
+      result: 'W' as const,
+      score: '120-110',
+      min: 36,
+      pts: 36,
+      reb: 10,
+      ast: 8,
+      stl: 1,
+      blk: 1,
+      tov: 2,
+      fgm: 12,
+      fga: 20,
+      tpm: 4,
+      tpa: 8,
+      plusMinus: 14,
+      isBackToBack: false,
+      daysRest: 2,
+    },
+    {
+      gameId: 'g2',
+      date: 'Nov 11',
+      opponent: 'DEN',
+      home: false,
+      result: 'L' as const,
+      score: '104-112',
+      min: 32,
+      pts: 24,
+      reb: 6,
+      ast: 5,
+      stl: 1,
+      blk: 0,
+      tov: 4,
+      fgm: 8,
+      fga: 20,
+      tpm: 2,
+      tpa: 7,
+      plusMinus: -8,
+      isBackToBack: true,
+      daysRest: 0,
+    },
+    {
+      gameId: 'g3',
+      date: 'Nov 14',
+      opponent: 'UTA',
+      home: true,
+      result: 'W' as const,
+      score: '118-106',
+      min: 36,
+      pts: 30,
+      reb: 8,
+      ast: 9,
+      stl: 2,
+      blk: 0,
+      tov: 2,
+      fgm: 10,
+      fga: 20,
+      tpm: 3,
+      tpa: 8,
+      plusMinus: 10,
+      isBackToBack: false,
+      daysRest: 2,
+    },
+  ];
+
+  const series = buildWorkloadEvaluationSeries(sampleGames);
+  assert.equal(series.length, 3);
+  assert.equal(series[0].isBackToBack, false);
+  assert.equal(series[0].restShortTag, '2D');
+  assert.equal(series[0].ptsPer36, 36.0);
+  assert.equal(series[1].isBackToBack, true);
+  assert.equal(series[1].restShortTag, 'B2B');
+  assert.equal(series[1].plusMinus, -8);
+  assert.equal(series[1].min, 32);
+  assert.equal(series[1].ptsPer36, 27.0);
+
+  const splits = computeBackToBackSplits(sampleGames);
+  assert.equal(splits.totalGames, 3);
+  assert.equal(splits.b2bGames, 1);
+  assert.equal(splits.restedGames, 2);
+  assert.equal(splits.b2b?.ppg, 24.0);
+  assert.equal(splits.b2b?.rpg, 6.0);
+  assert.equal(splits.b2b?.apg, 5.0);
+  assert.equal(splits.b2b?.mpg, 32.0);
+  assert.equal(splits.b2b?.avgPlusMinus, -8.0);
+  assert.equal(splits.rested?.ppg, 33.0);
+  assert.equal(splits.rested?.rpg, 9.0);
+  assert.equal(splits.rested?.apg, 8.5);
+  assert.equal(splits.rested?.mpg, 36.0);
+  assert.equal(splits.rested?.avgPlusMinus, 12.0);
+  assert.equal(splits.overall.avgDaysRest, 1.3);
+  assert.equal(splits.b2b?.avgDaysRest, 0);
+  assert.equal(splits.rested?.avgDaysRest, 2);
+  assert.equal(splits.ppgDelta, -9.0);
+  assert.equal(splits.rpgDelta, -3.0);
+  assert.equal(splits.apgDelta, -3.5);
+  assert.equal(splits.mpgDelta, -4.0);
+  assert.equal(splits.plusMinusDelta, -20.0);
 });
 

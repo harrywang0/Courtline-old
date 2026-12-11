@@ -29,11 +29,27 @@ interface PlayerSeed {
 
 const SEASONS = ['2021-22', '2022-23', '2023-24', '2024-25', '2025-26'] as const;
 const OPPONENTS = ['BOS', 'DEN', 'OKC', 'LAL', 'MIL', 'NYK', 'DAL', 'MIN', 'CLE', 'GSW', 'PHX', 'MIA', 'PHI', 'SAC', 'ORL', 'IND', 'HOU', 'MEM', 'SAS', 'LAC'];
-const GAME_DATES = [
-  'Oct 24', 'Oct 26', 'Oct 29', 'Oct 31', 'Nov 02',
-  'Nov 04', 'Nov 06', 'Nov 08', 'Nov 10', 'Nov 13',
-  'Nov 16', 'Nov 18', 'Nov 20', 'Nov 22', 'Nov 24',
-  'Nov 26', 'Nov 29', 'Dec 01', 'Dec 03', 'Dec 06',
+const GAME_SCHEDULE: { label: string; iso: string; isBackToBack: boolean; daysRest: number | null }[] = [
+  { label: 'Oct 24', iso: '2026-10-25T00:00:00Z', isBackToBack: false, daysRest: null },
+  { label: 'Oct 26', iso: '2026-10-27T00:00:00Z', isBackToBack: false, daysRest: 1 },
+  { label: 'Oct 29', iso: '2026-10-30T00:00:00Z', isBackToBack: false, daysRest: 2 },
+  { label: 'Oct 31', iso: '2026-11-01T00:00:00Z', isBackToBack: false, daysRest: 1 },
+  { label: 'Nov 02', iso: '2026-11-03T00:00:00Z', isBackToBack: false, daysRest: 1 },
+  { label: 'Nov 04', iso: '2026-11-05T00:00:00Z', isBackToBack: false, daysRest: 1 },
+  { label: 'Nov 05', iso: '2026-11-06T00:00:00Z', isBackToBack: true, daysRest: 0 },
+  { label: 'Nov 08', iso: '2026-11-09T00:00:00Z', isBackToBack: false, daysRest: 2 },
+  { label: 'Nov 10', iso: '2026-11-11T00:00:00Z', isBackToBack: false, daysRest: 1 },
+  { label: 'Nov 13', iso: '2026-11-14T00:00:00Z', isBackToBack: false, daysRest: 2 },
+  { label: 'Nov 16', iso: '2026-11-17T00:00:00Z', isBackToBack: false, daysRest: 2 },
+  { label: 'Nov 18', iso: '2026-11-19T00:00:00Z', isBackToBack: false, daysRest: 1 },
+  { label: 'Nov 19', iso: '2026-11-20T00:00:00Z', isBackToBack: true, daysRest: 0 },
+  { label: 'Nov 22', iso: '2026-11-23T00:00:00Z', isBackToBack: false, daysRest: 2 },
+  { label: 'Nov 24', iso: '2026-11-25T00:00:00Z', isBackToBack: false, daysRest: 1 },
+  { label: 'Nov 26', iso: '2026-11-27T00:00:00Z', isBackToBack: false, daysRest: 1 },
+  { label: 'Nov 29', iso: '2026-11-30T00:00:00Z', isBackToBack: false, daysRest: 2 },
+  { label: 'Dec 01', iso: '2026-12-02T00:00:00Z', isBackToBack: false, daysRest: 1 },
+  { label: 'Dec 02', iso: '2026-12-03T00:00:00Z', isBackToBack: true, daysRest: 0 },
+  { label: 'Dec 06', iso: '2026-12-07T00:00:00Z', isBackToBack: false, daysRest: 3 },
 ];
 
 function hashString(input: string): number {
@@ -112,7 +128,7 @@ function buildHistory(seed: PlayerSeed): SeasonStatLine[] {
 
 function buildLast20(seed: PlayerSeed): GameLogEntry[] {
   const rand = seededRand(hashString(seed.id + '-last20'));
-  return GAME_DATES.map((date, idx) => {
+  return GAME_SCHEDULE.map((sched, idx) => {
     let opp = OPPONENTS[(hashString(seed.id) + idx * 3) % OPPONENTS.length];
     if (opp === seed.team) {
       opp = OPPONENTS[(hashString(seed.id) + idx * 3 + 1) % OPPONENTS.length];
@@ -137,7 +153,10 @@ function buildLast20(seed: PlayerSeed): GameLogEntry[] {
 
     return {
       gameId: `${seed.id}-g${idx + 1}`,
-      date,
+      date: sched.label,
+      gameDateIso: sched.iso,
+      isBackToBack: sched.isBackToBack,
+      daysRest: sched.daysRest,
       opponent: opp,
       home,
       result: win ? 'W' : 'L',

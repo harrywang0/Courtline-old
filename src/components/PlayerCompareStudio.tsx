@@ -21,6 +21,7 @@ import {
 } from 'recharts';
 import { Bookmark, RotateCcw, Trash2 } from 'lucide-react';
 import { NBA_TEAMS, NBA_TEAM_LIST } from '../data/nbaTeams';
+import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import type {
   NBAPlayer,
   NextTeamMatchup,
@@ -29,6 +30,7 @@ import type {
   StatScope,
   TrendMetricKey,
 } from '../types/nba';
+import { getResponsiveChartLayout } from '../utils/chartLayout';
 import {
   buildHistoricalFormSeries,
   buildPlayerVsTeamComparisonRows,
@@ -87,6 +89,7 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
   onDeleteComparison,
   onSelectPlayerDetail,
 }) => {
+  const isMobile = useIsMobileViewport();
   const [baselineScope, setBaselineScope] = useState<'season' | 'career'>('season');
   const [customOpponent, setCustomOpponent] = useState<string | null>(null);
   const [formMetric, setFormMetric] = useState<'pts' | 'reb' | 'ast'>('pts');
@@ -94,6 +97,7 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
   const [trendMetric, setTrendMetric] = useState<TrendMetricKey>('ppg');
   const [presetName, setPresetName] = useState('');
   const [saveError, setSaveError] = useState('');
+  const compareChartLayout = useMemo(() => getResponsiveChartLayout(isMobile, 6), [isMobile]);
 
   // Cache of fetched ESPN multi-season opponent splits keyed by `${espnId}:${opponent}`
   const [opponentSplits, setOpponentSplits] = useState<Record<string, OpponentHistoricalSplit>>({});
@@ -621,7 +625,7 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
                 {/* Left: Green/Red Bar Chart vs Season Average */}
                 <div className="lg:col-span-5 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[11px] font-mono text-slate-600 dark:text-slate-400">
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[10px] sm:text-[11px] font-mono text-slate-600 dark:text-slate-400">
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                       <span className="inline-flex items-center gap-1.5">
                         <span
@@ -630,7 +634,7 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                           aria-hidden="true"
                         />
                         <span className="text-slate-800 dark:text-slate-200 font-semibold">
-                          Above Avg ({last6AboveCount})
+                          Above ({last6AboveCount})
                         </span>
                       </span>
                       <span className="inline-flex items-center gap-1.5">
@@ -640,7 +644,7 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                           aria-hidden="true"
                         />
                         <span className="text-slate-800 dark:text-slate-200 font-semibold">
-                          Below Avg ({last6BelowCount})
+                          Below ({last6BelowCount})
                         </span>
                       </span>
                       <span className="inline-flex items-center gap-1.5">
@@ -654,18 +658,22 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="font-semibold" style={{ color: homeTickColor }}>
-                        HOME
+                        {isMobile ? 'H' : 'HOME'}
                       </span>
                       <span className="text-slate-400 dark:text-slate-600">/</span>
                       <span className="font-semibold" style={{ color: awayTickColor }}>
-                        AWAY
+                        {isMobile ? 'A' : 'AWAY'}
                       </span>
                     </div>
                   </div>
 
-                  <div className="h-56 w-full">
+                  <div className="h-48 sm:h-56 w-full">
                     <ResponsiveContainer width="100%" height="100%">
-                      <ComposedChart data={last6ChartData} margin={{ top: 8, right: 8, left: -12, bottom: 14 }}>
+                      <ComposedChart
+                        data={last6ChartData}
+                        barCategoryGap="8%"
+                        margin={isMobile ? { top: 8, right: 6, left: -8, bottom: 10 } : { top: 8, right: 8, left: -12, bottom: 14 }}
+                      >
                         <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
                         <XAxis
                           dataKey="key"
@@ -673,7 +681,7 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                           tickLine={false}
                           axisLine={false}
                           interval={0}
-                          height={36}
+                          height={isMobile ? 38 : 42}
                           tick={(tickProps: {
                             x?: string | number;
                             y?: string | number;
@@ -687,31 +695,37 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                               <g transform={`translate(${x},${y})`}>
                                 <text
                                   x={0}
-                                  y={12}
+                                  y={13}
                                   textAnchor="middle"
                                   fill={opponentTickColor}
-                                  fontSize={10}
-                                  fontWeight={600}
+                                  fontSize={isMobile ? 11 : 11.5}
+                                  fontWeight={700}
                                   fontFamily="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
                                 >
                                   {pt.opponent}
                                 </text>
                                 <text
                                   x={0}
-                                  y={25}
+                                  y={27}
                                   textAnchor="middle"
                                   fill={pt.home ? homeTickColor : awayTickColor}
-                                  fontSize={8}
+                                  fontSize={9.5}
                                   fontWeight={700}
                                   fontFamily="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
                                 >
-                                  {pt.home ? 'HOME' : 'AWAY'}
+                                  {isMobile ? (pt.home ? 'H' : 'A') : pt.home ? 'HOME' : 'AWAY'}
                                 </text>
                               </g>
                             );
                           }}
                         />
-                        <YAxis width={34} stroke={axisColor} fontSize={11} tickLine={false} axisLine={false} />
+                        <YAxis
+                          width={isMobile ? 28 : 34}
+                          stroke={axisColor}
+                          fontSize={isMobile ? 10 : 11}
+                          tickLine={false}
+                          axisLine={false}
+                        />
                         <Tooltip
                           cursor={{ fill: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.04)' }}
                           wrapperStyle={{ zIndex: 20 }}
@@ -759,7 +773,7 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                           dataKey="value"
                           name={selectedFormMetricLabel}
                           radius={[4, 4, 0, 0]}
-                          maxBarSize={28}
+                          maxBarSize={isMobile ? 34 : 38}
                           isAnimationActive={false}
                         >
                           {last6ChartData.map((entry) => (
@@ -944,7 +958,7 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                     </span>
                   )}
                 </div>
-                <p className="mt-1 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                <p className="mt-1 text-[10px] sm:text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
                   {baselineLabel}: {baseVal.toFixed(1)}
                   {kpi.unit}
                 </p>
@@ -955,16 +969,16 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
       </section>
 
       {/* Primary Visuals: Historical vs Opponent Averages/Trend + Impact Radar */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <section className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-5 flex flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6">
+        <section className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-3.5 sm:p-5 flex flex-col">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 mb-3 sm:mb-4">
             <div>
-              <h2 className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+              <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white">
                 {chartMode === 'bars'
                   ? `${playerLastName} vs ${activeOpponent} — Historical Averages`
                   : `${playerLastName} vs ${activeOpponent} — Season-by-Season`}
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
+              <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
                 {isSplitLoading || isLoadingHistory
                   ? `Syncing ESPN splits vs ${activeOpponent}...`
                   : hasHistory
@@ -983,7 +997,7 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                   type="button"
                   onClick={() => setChartMode('bars')}
                   aria-pressed={chartMode === 'bars'}
-                  className={`min-h-[34px] px-2.5 text-xs font-semibold rounded-md transition-colors ${
+                  className={`min-h-[36px] sm:min-h-[34px] px-2.5 text-xs font-semibold rounded-md transition-colors ${
                     chartMode === 'bars'
                       ? 'bg-[#EA580C] text-white'
                       : 'text-slate-600 dark:text-slate-300'
@@ -995,7 +1009,7 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                   type="button"
                   onClick={() => setChartMode('trend')}
                   aria-pressed={chartMode === 'trend'}
-                  className={`min-h-[34px] px-2.5 text-xs font-semibold rounded-md transition-colors ${
+                  className={`min-h-[36px] sm:min-h-[34px] px-2.5 text-xs font-semibold rounded-md transition-colors ${
                     chartMode === 'trend'
                       ? 'bg-[#EA580C] text-white'
                       : 'text-slate-600 dark:text-slate-300'
@@ -1027,34 +1041,37 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
             </div>
           </div>
 
-          <div className="h-[310px] w-full">
+          <div className="h-[235px] sm:h-[310px] w-full">
             {chartMode === 'bars' ? (
               hasHistory ? (
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
                     data={barChartData}
-                    margin={{ top: 10, right: 16, left: -12, bottom: 4 }}
+                    barGap={compareChartLayout.compareChart.barGap}
+                    barCategoryGap={compareChartLayout.compareChart.barCategoryGap}
+                    margin={compareChartLayout.compareChart.margin}
                   >
                     <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
                     <XAxis
                       dataKey="metric"
-                      tick={{ fill: axisColor, fontSize: 12 }}
+                      tick={{ fill: axisColor, fontSize: compareChartLayout.compareChart.axisFontSize }}
                       axisLine={false}
                       tickLine={false}
                     />
                     <YAxis
-                      tick={{ fill: axisColor, fontSize: 12 }}
+                      width={compareChartLayout.compareChart.yAxisWidth}
+                      tick={{ fill: axisColor, fontSize: compareChartLayout.compareChart.axisFontSize }}
                       axisLine={false}
                       tickLine={false}
                     />
                     <Tooltip contentStyle={tooltipStyle} />
-                    <Legend wrapperStyle={{ fontSize: '12px' }} />
+                    <Legend wrapperStyle={{ fontSize: isMobile ? '11px' : '12px' }} />
                     <Bar
                       dataKey="vsTeam"
                       name={`${playerLastName} vs ${activeOpponent}`}
                       fill="#EA580C"
                       radius={[4, 4, 0, 0]}
-                      maxBarSize={38}
+                      maxBarSize={compareChartLayout.compareChart.maxBarSize}
                       isAnimationActive={false}
                     />
                     <Bar
@@ -1062,7 +1079,7 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                       name={baselineLabel}
                       fill="#3B82F6"
                       radius={[4, 4, 0, 0]}
-                      maxBarSize={38}
+                      maxBarSize={compareChartLayout.compareChart.maxBarSize}
                       isAnimationActive={false}
                     />
                   </BarChart>
@@ -1078,31 +1095,33 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart
                   data={seasonTrendData}
-                  margin={{ top: 10, right: 18, left: -12, bottom: 4 }}
+                  margin={compareChartLayout.compareChart.margin}
                 >
                   <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
                   <XAxis
                     dataKey="season"
-                    tick={{ fill: axisColor, fontSize: 12 }}
+                    minTickGap={16}
+                    tick={{ fill: axisColor, fontSize: compareChartLayout.compareChart.axisFontSize }}
                     axisLine={false}
                     tickLine={false}
                   />
                   <YAxis
-                    tick={{ fill: axisColor, fontSize: 12 }}
+                    width={compareChartLayout.compareChart.yAxisWidth}
+                    tick={{ fill: axisColor, fontSize: compareChartLayout.compareChart.axisFontSize }}
                     axisLine={false}
                     tickLine={false}
                   />
                   <Tooltip contentStyle={tooltipStyle} />
-                  <Legend wrapperStyle={{ fontSize: '12px' }} />
+                  <Legend wrapperStyle={{ fontSize: isMobile ? '11px' : '12px' }} />
                   <ReferenceLine
                     y={baselineMetricRefValue}
                     stroke="#3B82F6"
                     strokeDasharray="4 4"
                     label={{
-                      value: `${baselineLabel}: ${baselineMetricRefValue.toFixed(1)}`,
+                      value: `${isMobile ? 'Avg' : baselineLabel}: ${baselineMetricRefValue.toFixed(1)}`,
                       position: 'insideTopRight',
                       fill: '#3B82F6',
-                      fontSize: 11,
+                      fontSize: isMobile ? 10 : 11,
                     }}
                   />
                   <Line
@@ -1111,8 +1130,8 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                     name={`${METRIC_LABELS[trendMetric]} vs ${activeOpponent}`}
                     stroke="#EA580C"
                     strokeWidth={2.5}
-                    dot={{ r: 4, fill: '#EA580C' }}
-                    activeDot={{ r: 6 }}
+                    dot={{ r: isMobile ? 3.5 : 4, fill: '#EA580C' }}
+                    activeDot={{ r: 5.5 }}
                     isAnimationActive={false}
                   />
                 </LineChart>
@@ -1127,26 +1146,34 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
           </div>
         </section>
 
-        <section className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-5 flex flex-col">
-          <div className="mb-3">
-            <h2 className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+        <section className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-3.5 sm:p-5 flex flex-col">
+          <div className="mb-2 sm:mb-3">
+            <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white">
               Matchup Profile Radar
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
+            <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
               {hasHistory
                 ? `Normalized 0–100 rating · vs ${activeOpponent} overlaid on ${baselineLabel}`
                 : `Normalized 0–100 rating · ${baselineLabel} profile`}
             </p>
           </div>
 
-          <div className="h-[310px] w-full">
+          <div className="h-[250px] sm:h-[310px] w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <RadarChart cx="50%" cy="50%" outerRadius="74%" data={radarData}>
+              <RadarChart
+                cx="50%"
+                cy="50%"
+                outerRadius={compareChartLayout.radarChart.outerRadius}
+                data={radarData}
+              >
                 <PolarGrid stroke={gridStroke} />
-                <PolarAngleAxis dataKey="axis" tick={{ fill: axisColor, fontSize: 11 }} />
+                <PolarAngleAxis
+                  dataKey="axis"
+                  tick={{ fill: axisColor, fontSize: compareChartLayout.radarChart.angleFontSize }}
+                />
                 <PolarRadiusAxis domain={[0, 100]} tick={false} axisLine={false} />
                 <Tooltip contentStyle={tooltipStyle} />
-                <Legend wrapperStyle={{ fontSize: '12px' }} />
+                <Legend wrapperStyle={{ fontSize: isMobile ? '11px' : '12px' }} />
                 <Radar
                   name={baselineLabel}
                   dataKey="baseline"

@@ -71,6 +71,9 @@ export interface GameLogEntry {
   tpm: number;
   tpa: number;
   plusMinus: number;
+  gameDateIso?: string;
+  isBackToBack?: boolean;
+  daysRest?: number | null;
 }
 
 export interface LivePlayerBox {
