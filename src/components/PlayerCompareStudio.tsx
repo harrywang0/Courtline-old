@@ -15,7 +15,6 @@ import {
   RadarChart,
   ReferenceLine,
   ResponsiveContainer,
-  Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
@@ -30,7 +29,7 @@ import type {
   StatScope,
   TrendMetricKey,
 } from '../types/nba';
-import { getResponsiveChartLayout } from '../utils/chartLayout';
+import { getResponsiveChartLayout, toggleInspectedItem } from '../utils/chartLayout';
 import {
   buildHistoricalFormSeries,
   buildPlayerVsTeamComparisonRows,
@@ -43,6 +42,7 @@ import {
   METRIC_LABELS,
   type HistoricalFormPoint,
 } from '../utils/nbaAnalytics';
+import { CenteredChartInspector } from './CenteredChartInspector';
 import { PlayerAvatar } from './PlayerAvatar';
 
 interface PlayerCompareStudioProps {
@@ -97,6 +97,9 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
   const [trendMetric, setTrendMetric] = useState<TrendMetricKey>('ppg');
   const [presetName, setPresetName] = useState('');
   const [saveError, setSaveError] = useState('');
+  const [selectedLast6Key, setSelectedLast6Key] = useState<string | null>(null);
+  const [selectedBarMetric, setSelectedBarMetric] = useState<string | null>(null);
+  const [selectedSeasonTrend, setSelectedSeasonTrend] = useState<string | null>(null);
   const compareChartLayout = useMemo(() => getResponsiveChartLayout(isMobile, 6), [isMobile]);
 
   // Cache of fetched ESPN multi-season opponent splits keyed by `${espnId}:${opponent}`
@@ -107,6 +110,9 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
   // Reset custom opponent whenever focus player changes so we always default to their current/next matchup
   useEffect(() => {
     setCustomOpponent(null);
+    setSelectedLast6Key(null);
+    setSelectedBarMetric(null);
+    setSelectedSeasonTrend(null);
   }, [focusPlayer?.id]);
 
   // Active opponent team: custom team if explicitly picked, else current/next game opponent
@@ -339,13 +345,37 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
   const awayTickColor = isDark ? '#FBBF24' : '#B45309';
   const opponentTickColor = isDark ? '#E2E8F0' : '#0F172A';
   const selectedFormMetricLabel = FORM_METRICS.find((m) => m.key === formMetric)?.label ?? 'Points';
-  const tooltipStyle = {
-    backgroundColor: isDark ? '#121821' : '#FFFFFF',
-    borderColor: isDark ? 'rgba(255,255,255,0.12)' : '#E2E8F0',
-    borderRadius: '8px',
-    color: isDark ? '#F1F5F9' : '#0F172A',
-    fontSize: '12px',
-  };
+  const selectedColumnTint = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.06)';
+  const selectedBarStroke = isDark ? '#F8FAFC' : '#0F172A';
+
+  useEffect(() => {
+    setSelectedLast6Key(null);
+    setSelectedBarMetric(null);
+    setSelectedSeasonTrend(null);
+  }, [activeOpponent]);
+
+  useEffect(() => {
+    setSelectedLast6Key(null);
+  }, [formMetric]);
+
+  useEffect(() => {
+    setSelectedSeasonTrend(null);
+  }, [trendMetric]);
+
+  const inspectedLast6Point = useMemo(
+    () => (selectedLast6Key ? last6ChartLookup.get(selectedLast6Key) ?? null : null),
+    [last6ChartLookup, selectedLast6Key]
+  );
+
+  const inspectedBarMetricPoint = useMemo(
+    () => (selectedBarMetric ? barChartData.find((d) => d.metric === selectedBarMetric) ?? null : null),
+    [barChartData, selectedBarMetric]
+  );
+
+  const inspectedSeasonPoint = useMemo(
+    () => (selectedSeasonTrend ? seasonTrendData.find((d) => d.season === selectedSeasonTrend) ?? null : null),
+    [seasonTrendData, selectedSeasonTrend]
+  );
 
   if (!focusPlayer) {
     return (
@@ -667,6 +697,10 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                     </div>
                   </div>
 
+                  <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                    Tap a bar to inspect
+                  </p>
+
                   <div className="h-48 sm:h-56 w-full">
                     <ResponsiveContainer width="100%" height="100%">
                       <ComposedChart
@@ -691,15 +725,31 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                             const key = payload?.value !== undefined ? String(payload.value) : '';
                             const pt = key ? last6ChartLookup.get(key) : undefined;
                             if (!pt) return <g />;
+                            const isSelected = pt.key === selectedLast6Key;
                             return (
-                              <g transform={`translate(${x},${y})`}>
+                              <g
+                                transform={`translate(${x},${y})`}
+                                role="button"
+                                tabIndex={0}
+                                aria-label={`Inspect ${pt.matchupLabel} (${pt.date})`}
+                                data-compare-tick-key={pt.key}
+                                style={{ cursor: 'pointer', outline: 'none' }}
+                                onClick={() => setSelectedLast6Key((prev) => toggleInspectedItem(prev, pt.key))}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    setSelectedLast6Key((prev) => toggleInspectedItem(prev, pt.key));
+                                  }
+                                }}
+                              >
+                                <rect x={-16} y={0} width={32} height={34} fill="transparent" />
                                 <text
                                   x={0}
                                   y={13}
                                   textAnchor="middle"
-                                  fill={opponentTickColor}
+                                  fill={isSelected ? '#EA580C' : opponentTickColor}
                                   fontSize={isMobile ? 11 : 11.5}
-                                  fontWeight={700}
+                                  fontWeight={isSelected ? 800 : 700}
                                   fontFamily="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
                                 >
                                   {pt.opponent}
@@ -726,62 +776,56 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                           tickLine={false}
                           axisLine={false}
                         />
-                        <Tooltip
-                          cursor={{ fill: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.04)' }}
-                          wrapperStyle={{ zIndex: 20 }}
-                          content={({ active, payload }) => {
-                            if (!active || !payload?.length) return null;
-                            const pt = payload[0]?.payload as HistoricalFormPoint | undefined;
-                            if (!pt) return null;
-                            const deltaPrefix = pt.deltaFromAvg >= 0 ? '+' : '';
-                            return (
-                              <div className="rounded-lg border border-slate-200 dark:border-white/12 bg-white dark:bg-[#121821] px-2.5 py-2 shadow-lg text-xs max-w-[200px]">
-                                <div className="flex items-center justify-between gap-2.5">
-                                  <span className="font-semibold text-slate-900 dark:text-white">
-                                    {pt.matchupLabel}
-                                  </span>
-                                  <span
-                                    className="font-mono text-[10px] font-bold uppercase"
-                                    style={{ color: pt.home ? homeTickColor : awayTickColor }}
-                                  >
-                                    {pt.venueLabel}
-                                  </span>
-                                </div>
-                                <p className="mt-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                                  {pt.date} · {pt.result} {pt.score}
-                                </p>
-                                <div className="mt-1.5 pt-1.5 border-t border-slate-100 dark:border-white/10 flex items-baseline justify-between gap-3 font-mono tabular-nums">
-                                  <span className="font-bold text-slate-900 dark:text-white">
-                                    {pt.value} {selectedFormMetricLabel}
-                                  </span>
-                                  <span
-                                    className="font-semibold whitespace-nowrap"
-                                    style={{ color: pt.isAboveAvg ? aboveBarFill : belowBarFill }}
-                                  >
-                                    {deltaPrefix}
-                                    {pt.deltaFromAvg.toFixed(1)}
-                                  </span>
-                                </div>
-                                <p className="mt-0.5 text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                                  {baselineLabel}: {pt.baseline.toFixed(1)}
-                                </p>
-                              </div>
-                            );
-                          }}
-                        />
                         <Bar
                           dataKey="value"
                           name={selectedFormMetricLabel}
                           radius={[4, 4, 0, 0]}
                           maxBarSize={isMobile ? 34 : 38}
                           isAnimationActive={false}
+                          cursor="pointer"
+                          onClick={(_barData, index) => {
+                            const pt = typeof index === 'number' ? last6ChartData[index] : undefined;
+                            if (pt) {
+                              setSelectedLast6Key((prev) => toggleInspectedItem(prev, pt.key));
+                            }
+                          }}
+                          background={(bgProps: {
+                            x?: number;
+                            y?: number;
+                            width?: number;
+                            height?: number;
+                            index?: number;
+                          }) => {
+                            const { x = 0, y = 0, width = 0, height = 0, index } = bgProps;
+                            const pt = typeof index === 'number' ? last6ChartData[index] : undefined;
+                            if (!pt) return <g />;
+                            const isSelected = pt.key === selectedLast6Key;
+                            return (
+                              <rect
+                                x={x}
+                                y={y}
+                                width={width}
+                                height={height}
+                                rx={4}
+                                fill={isSelected ? selectedColumnTint : 'transparent'}
+                                style={{ cursor: 'pointer' }}
+                                onClick={() => setSelectedLast6Key((prev) => toggleInspectedItem(prev, pt.key))}
+                              />
+                            );
+                          }}
                         >
-                          {last6ChartData.map((entry) => (
-                            <Cell
-                              key={entry.key}
-                              fill={entry.isAboveAvg ? aboveBarFill : belowBarFill}
-                            />
-                          ))}
+                          {last6ChartData.map((entry) => {
+                            const isSelected = entry.key === selectedLast6Key;
+                            return (
+                              <Cell
+                                key={entry.key}
+                                fill={entry.isAboveAvg ? aboveBarFill : belowBarFill}
+                                fillOpacity={selectedLast6Key && !isSelected ? 0.42 : 1}
+                                stroke={isSelected ? selectedBarStroke : 'none'}
+                                strokeWidth={isSelected ? 1.75 : 0}
+                              />
+                            );
+                          })}
                         </Bar>
                         <ReferenceLine
                           y={last6Baseline}
@@ -792,6 +836,46 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                       </ComposedChart>
                     </ResponsiveContainer>
                   </div>
+
+                  {inspectedLast6Point && (
+                    <CenteredChartInspector
+                      testId="compare-form-inspector"
+                      ariaLabel={`${inspectedLast6Point.matchupLabel} matchup game details`}
+                      closeLabel="Close matchup game inspector"
+                      maxWidthClass="w-[min(90vw,280px)]"
+                      onClose={() => setSelectedLast6Key(null)}
+                    >
+                      <div className="pr-7 flex items-center justify-between gap-2">
+                        <span className="font-semibold text-sm text-slate-900 dark:text-white">
+                          {inspectedLast6Point.matchupLabel}
+                        </span>
+                        <span
+                          className="font-mono text-[10px] font-bold uppercase"
+                          style={{ color: inspectedLast6Point.home ? homeTickColor : awayTickColor }}
+                        >
+                          {inspectedLast6Point.venueLabel}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                        {inspectedLast6Point.date} · {inspectedLast6Point.result} {inspectedLast6Point.score}
+                      </p>
+                      <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-white/10 flex items-baseline justify-between gap-3 font-mono tabular-nums">
+                        <span className="text-base font-bold text-slate-900 dark:text-white">
+                          {inspectedLast6Point.value} {selectedFormMetricLabel}
+                        </span>
+                        <span
+                          className="font-semibold whitespace-nowrap"
+                          style={{ color: inspectedLast6Point.isAboveAvg ? aboveBarFill : belowBarFill }}
+                        >
+                          {inspectedLast6Point.deltaFromAvg >= 0 ? '+' : ''}
+                          {inspectedLast6Point.deltaFromAvg.toFixed(1)}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                        {baselineLabel}: {inspectedLast6Point.baseline.toFixed(1)}
+                      </p>
+                    </CenteredChartInspector>
+                  )}
                 </div>
 
                 {/* Right: Compact Last 6 Games Box Score Log */}
@@ -1064,7 +1148,6 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                       axisLine={false}
                       tickLine={false}
                     />
-                    <Tooltip contentStyle={tooltipStyle} />
                     <Legend wrapperStyle={{ fontSize: isMobile ? '11px' : '12px' }} />
                     <Bar
                       dataKey="vsTeam"
@@ -1073,6 +1156,13 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                       radius={[4, 4, 0, 0]}
                       maxBarSize={compareChartLayout.compareChart.maxBarSize}
                       isAnimationActive={false}
+                      cursor="pointer"
+                      onClick={(_data, index) => {
+                        const row = typeof index === 'number' ? barChartData[index] : undefined;
+                        if (row) {
+                          setSelectedBarMetric((prev) => toggleInspectedItem(prev, row.metric));
+                        }
+                      }}
                     />
                     <Bar
                       dataKey="baseline"
@@ -1081,6 +1171,13 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                       radius={[4, 4, 0, 0]}
                       maxBarSize={compareChartLayout.compareChart.maxBarSize}
                       isAnimationActive={false}
+                      cursor="pointer"
+                      onClick={(_data, index) => {
+                        const row = typeof index === 'number' ? barChartData[index] : undefined;
+                        if (row) {
+                          setSelectedBarMetric((prev) => toggleInspectedItem(prev, row.metric));
+                        }
+                      }}
                     />
                   </BarChart>
                 </ResponsiveContainer>
@@ -1111,7 +1208,6 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                     axisLine={false}
                     tickLine={false}
                   />
-                  <Tooltip contentStyle={tooltipStyle} />
                   <Legend wrapperStyle={{ fontSize: isMobile ? '11px' : '12px' }} />
                   <ReferenceLine
                     y={baselineMetricRefValue}
@@ -1130,8 +1226,36 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                     name={`${METRIC_LABELS[trendMetric]} vs ${activeOpponent}`}
                     stroke="#EA580C"
                     strokeWidth={2.5}
-                    dot={{ r: isMobile ? 3.5 : 4, fill: '#EA580C' }}
-                    activeDot={{ r: 5.5 }}
+                    activeDot={false}
+                    dot={(dotProps: {
+                      cx?: number;
+                      cy?: number;
+                      payload?: { season?: string };
+                    }) => {
+                      const { cx, cy, payload } = dotProps;
+                      const season = payload?.season;
+                      if (typeof cx !== 'number' || typeof cy !== 'number' || !season) {
+                        return <g key={`cmp-empty-${cx}-${cy}`} />;
+                      }
+                      const isSelected = season === selectedSeasonTrend;
+                      return (
+                        <g
+                          key={`cmp-dot-${season}`}
+                          style={{ cursor: 'pointer' }}
+                          onClick={() => setSelectedSeasonTrend((prev) => toggleInspectedItem(prev, season))}
+                        >
+                          <circle cx={cx} cy={cy} r={12} fill="transparent" />
+                          <circle
+                            cx={cx}
+                            cy={cy}
+                            r={isSelected ? 5.5 : isMobile ? 3.5 : 4}
+                            fill="#EA580C"
+                            stroke={isSelected ? selectedBarStroke : 'none'}
+                            strokeWidth={isSelected ? 1.75 : 0}
+                          />
+                        </g>
+                      );
+                    }}
                     isAnimationActive={false}
                   />
                 </LineChart>
@@ -1144,6 +1268,59 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
               </div>
             )}
           </div>
+
+          {chartMode === 'bars' && inspectedBarMetricPoint && (
+            <CenteredChartInspector
+              testId="compare-bars-inspector"
+              ariaLabel={`${inspectedBarMetricPoint.metric} comparison details`}
+              closeLabel="Close comparison metric inspector"
+              maxWidthClass="w-[min(90vw,280px)]"
+              onClose={() => setSelectedBarMetric(null)}
+            >
+              <p className="pr-7 font-semibold text-sm text-slate-900 dark:text-white">
+                {inspectedBarMetricPoint.metric} — vs {activeOpponent}
+              </p>
+              <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-white/10 grid grid-cols-2 gap-3 font-mono tabular-nums">
+                <div>
+                  <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">vs {activeOpponent}</p>
+                  <p className="text-base font-bold text-[#EA580C]">
+                    {inspectedBarMetricPoint.vsTeam.toFixed(1)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">{baselineLabel}</p>
+                  <p className="text-base font-bold text-blue-500">
+                    {inspectedBarMetricPoint.baseline.toFixed(1)}
+                  </p>
+                </div>
+              </div>
+            </CenteredChartInspector>
+          )}
+
+          {chartMode === 'trend' && inspectedSeasonPoint && (
+            <CenteredChartInspector
+              testId="compare-season-inspector"
+              ariaLabel={`${inspectedSeasonPoint.season} split details`}
+              closeLabel="Close season trend inspector"
+              maxWidthClass="w-[min(90vw,280px)]"
+              onClose={() => setSelectedSeasonTrend(null)}
+            >
+              <p className="pr-7 font-semibold text-sm text-slate-900 dark:text-white">
+                {inspectedSeasonPoint.season} vs {activeOpponent}
+              </p>
+              <p className="mt-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                {inspectedSeasonPoint.gp} GP
+              </p>
+              <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-white/10 flex items-baseline justify-between gap-3 font-mono tabular-nums">
+                <span className="text-base font-bold text-[#EA580C]">
+                  {inspectedSeasonPoint.value.toFixed(1)} {METRIC_LABELS[trendMetric]}
+                </span>
+                <span className="text-[11px] text-blue-500 font-semibold">
+                  {baselineLabel}: {baselineMetricRefValue.toFixed(1)}
+                </span>
+              </div>
+            </CenteredChartInspector>
+          )}
         </section>
 
         <section className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-3.5 sm:p-5 flex flex-col">
@@ -1172,7 +1349,6 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                   tick={{ fill: axisColor, fontSize: compareChartLayout.radarChart.angleFontSize }}
                 />
                 <PolarRadiusAxis domain={[0, 100]} tick={false} axisLine={false} />
-                <Tooltip contentStyle={tooltipStyle} />
                 <Legend wrapperStyle={{ fontSize: isMobile ? '11px' : '12px' }} />
                 <Radar
                   name={baselineLabel}

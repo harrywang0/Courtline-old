@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getResponsiveChartLayout } from './chartLayout';
+import { getResponsiveChartLayout, toggleInspectedItem } from './chartLayout';
 
 test('mobile layout defaults to 10 games and fits without horizontal scroll for <= 10 bars', () => {
   const layout = getResponsiveChartLayout(true, 10);
@@ -34,4 +34,11 @@ test('desktop layout defaults to 20 games with full labels and no forced scroll 
   assert.equal(layout.formChart.compactVenueLabel, false);
   assert.equal(layout.formChart.barCategoryGap, '8%');
   assert.equal(layout.radarChart.outerRadius, '74%');
+});
+
+test('toggleInspectedItem selects, switches, and dismisses tapped chart items cleanly', () => {
+  assert.equal(toggleInspectedItem(null, 'game-1'), 'game-1');
+  assert.equal(toggleInspectedItem('game-1', 'game-2'), 'game-2');
+  assert.equal(toggleInspectedItem('game-2', 'game-2'), null);
+  assert.equal(toggleInspectedItem('game-2', null), null);
 });

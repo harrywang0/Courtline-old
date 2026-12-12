@@ -169,3 +169,16 @@ export function getResponsiveChartLayout(
     },
   };
 }
+
+/**
+ * Toggles a tap-to-inspect chart item: tapping an unselected bar/point selects it,
+ * and tapping the currently selected item dismisses the inspector.
+ */
+export function toggleInspectedItem<T extends string>(
+  current: T | null,
+  next: T | null | undefined
+): T | null {
+  if (!next) return null;
+  return current === next ? null : next;
+}
+

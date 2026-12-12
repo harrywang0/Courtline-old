@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   Area,
   AreaChart,
@@ -10,7 +9,6 @@ import {
   Line,
   ReferenceLine,
   ResponsiveContainer,
-  Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
@@ -18,7 +16,7 @@ import { Star } from 'lucide-react';
 import { NBA_TEAMS } from '../data/nbaTeams';
 import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import type { NBAPlayer, TrendMetricKey } from '../types/nba';
-import { getResponsiveChartLayout } from '../utils/chartLayout';
+import { getResponsiveChartLayout, toggleInspectedItem } from '../utils/chartLayout';
 import {
   buildHistoricalFormSeries,
   buildWorkloadEvaluationSeries,
@@ -28,6 +26,7 @@ import {
   type HistoricalFormPoint,
   type WorkloadEvaluationPoint,
 } from '../utils/nbaAnalytics';
+import { CenteredChartInspector } from './CenteredChartInspector';
 import { PlayerAvatar } from './PlayerAvatar';
 
 interface PlayerDetailModalProps {
@@ -63,12 +62,30 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
   const [trendMetric, setTrendMetric] = useState<TrendMetricKey>('ppg');
   const [gameMetric, setGameMetric] = useState<'pts' | 'reb' | 'ast'>('pts');
   const [gameWindow, setGameWindow] = useState<10 | 20>(() => (isMobile ? 10 : 20));
+  const [selectedTrendSeason, setSelectedTrendSeason] = useState<string | null>(null);
+  const [selectedFormKey, setSelectedFormKey] = useState<string | null>(null);
+  const [selectedWorkloadKey, setSelectedWorkloadKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (!hasManualWindowRef.current) {
       setGameWindow(isMobile ? 10 : 20);
     }
   }, [isMobile]);
+
+  useEffect(() => {
+    setSelectedTrendSeason(null);
+    setSelectedFormKey(null);
+    setSelectedWorkloadKey(null);
+  }, [player.id]);
+
+  useEffect(() => {
+    setSelectedFormKey(null);
+    setSelectedWorkloadKey(null);
+  }, [gameWindow]);
+
+  useEffect(() => {
+    setSelectedFormKey(null);
+  }, [gameMetric]);
 
   const handleSelectGameWindow = (w: 10 | 20) => {
     hasManualWindowRef.current = true;
@@ -78,13 +95,6 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
   const teamInfo = NBA_TEAMS[player.team];
   const gridStroke = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)';
   const axisColor = isDark ? '#94A3B8' : '#64748B';
-  const tooltipStyle = {
-    backgroundColor: isDark ? '#121821' : '#FFFFFF',
-    borderColor: isDark ? 'rgba(255,255,255,0.12)' : '#E2E8F0',
-    borderRadius: '8px',
-    color: isDark ? '#F1F5F9' : '#0F172A',
-    fontSize: '12px',
-  };
 
   const seasonBaseline = useMemo(() => {
     switch (gameMetric) {
@@ -184,127 +194,25 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
     [isMobile, gameChartData.length, workloadChartData.length]
   );
 
-  const renderHistoricalPopup = (pt: HistoricalFormPoint) => {
-    const deltaPrefix = pt.deltaFromAvg >= 0 ? '+' : '';
-    return createPortal(
-      <div
-        data-testid="historical-stats-popup"
-        className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 pointer-events-none rounded-xl border border-slate-200 dark:border-white/15 bg-white/95 dark:bg-[#121821]/95 backdrop-blur-md px-4 py-3 shadow-2xl text-xs w-[min(90vw,260px)] sm:w-[250px]"
-      >
-        <div className="flex items-center justify-between gap-2.5">
-          <span className="font-semibold text-sm text-slate-900 dark:text-white">
-            {pt.matchupLabel}
-          </span>
-          <span
-            className="font-mono text-[10px] font-bold uppercase"
-            style={{ color: pt.home ? homeTickColor : awayTickColor }}
-          >
-            {pt.venueLabel}
-          </span>
-        </div>
-        <p className="mt-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-          {pt.date} · {pt.result} {pt.score}
-        </p>
-        <div className="mt-2 pt-2 border-t border-slate-100 dark:border-white/10 flex items-baseline justify-between gap-3 font-mono tabular-nums">
-          <span className="text-sm font-bold text-slate-900 dark:text-white">
-            {pt.value} {selectedMetricLabel}
-          </span>
-          <span
-            className="font-semibold whitespace-nowrap"
-            style={{ color: pt.isAboveAvg ? aboveBarFill : belowBarFill }}
-          >
-            {deltaPrefix}
-            {pt.deltaFromAvg.toFixed(1)}
-          </span>
-        </div>
-        <p className="mt-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">
-          {seasonLabel} Avg: {pt.baseline.toFixed(1)}
-        </p>
-      </div>,
-      document.body
-    );
-  };
+  const selectedColumnTint = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.06)';
+  const selectedBarStroke = isDark ? '#F8FAFC' : '#0F172A';
 
-  const renderWorkloadPopup = (pt: WorkloadEvaluationPoint) => {
-    const praTotal = pt.pts + pt.reb + pt.ast;
-    return createPortal(
-      <div
-        data-testid="workload-stats-popup"
-        className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 pointer-events-none rounded-xl border border-slate-200 dark:border-white/15 bg-white/95 dark:bg-[#121821]/95 backdrop-blur-md px-4 py-3.5 shadow-2xl text-xs w-[min(92vw,310px)] sm:w-[320px]"
-      >
-        <div className="flex items-center justify-between gap-2.5">
-          <span className="font-semibold text-sm text-slate-900 dark:text-white">
-            {pt.matchupLabel}
-          </span>
-          <span
-            className="font-mono text-[10px] font-bold uppercase"
-            style={{ color: pt.isBackToBack ? b2bAccent : axisColor }}
-          >
-            {pt.isBackToBack ? 'BACK-TO-BACK' : pt.restLabel}
-          </span>
-        </div>
-        <p className="mt-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-          {pt.date} · {pt.result} {pt.score}
-        </p>
+  const inspectedTrendPoint = useMemo(
+    () => (selectedTrendSeason ? player.history.find((h) => h.season === selectedTrendSeason) ?? null : null),
+    [player.history, selectedTrendSeason]
+  );
+  const inspectedFormPoint = useMemo(
+    () => (selectedFormKey ? gameChartLookup.get(selectedFormKey) ?? null : null),
+    [gameChartLookup, selectedFormKey]
+  );
+  const inspectedWorkloadPoint = useMemo(
+    () => (selectedWorkloadKey ? workloadLookup.get(selectedWorkloadKey) ?? null : null),
+    [workloadLookup, selectedWorkloadKey]
+  );
 
-        <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-white/10 grid grid-cols-4 gap-2 text-center font-mono tabular-nums">
-          <div>
-            <p className="text-base font-bold leading-tight" style={{ color: ptsBarFill }}>
-              {pt.pts}
-            </p>
-            <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">PTS</p>
-          </div>
-          <div>
-            <p className="text-base font-bold leading-tight" style={{ color: rebBarFill }}>
-              {pt.reb}
-            </p>
-            <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">REB</p>
-          </div>
-          <div>
-            <p className="text-base font-bold leading-tight" style={{ color: astBarFill }}>
-              {pt.ast}
-            </p>
-            <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">AST</p>
-          </div>
-          <div>
-            <p className="text-base font-bold leading-tight text-slate-900 dark:text-white">
-              {praTotal}
-            </p>
-            <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">PRA</p>
-          </div>
-        </div>
-
-        <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-white/10 grid grid-cols-2 gap-x-4 gap-y-1 font-mono tabular-nums">
-          <span className="text-slate-500 dark:text-slate-400">Plus/Minus</span>
-          <span
-            className="text-right font-bold"
-            style={{ color: pt.plusMinus >= 0 ? aboveBarFill : belowBarFill }}
-          >
-            {formatSigned(pt.plusMinus)}
-          </span>
-
-          <span className="text-slate-500 dark:text-slate-400">Minutes</span>
-          <span className="text-right font-bold" style={{ color: minLineStroke }}>
-            {pt.min} MIN
-          </span>
-
-          <span className="text-slate-500 dark:text-slate-400">Days Rest</span>
-          <span
-            className="text-right font-semibold text-slate-700 dark:text-slate-300"
-            style={{ color: pt.isBackToBack ? b2bAccent : undefined }}
-          >
-            {pt.isBackToBack
-              ? '0 Days (B2B)'
-              : typeof pt.daysRest === 'number'
-                ? pt.daysRest === 1
-                  ? '1 Day'
-                  : `${pt.daysRest} Days`
-                : '—'}
-          </span>
-        </div>
-      </div>,
-      document.body
-    );
+  const formatTrendValue = (metric: TrendMetricKey, val: number) => {
+    const isPct = metric === 'fgPct' || metric === 'threePct' || metric === 'tsPct';
+    return `${val.toFixed(1)}${isPct ? '%' : ''}`;
   };
 
   return (
@@ -521,7 +429,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
               {player.history.length > 0 ? (
                 <div className="flex-1 min-h-0 w-full">
                   <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={player.history} margin={{ top: 2, right: 8, left: -2, bottom: isMobile ? 2 : 0 }}>
+                    <AreaChart data={player.history} margin={{ top: 2, right: 8, left: -2, bottom: 2 }}>
                       <defs>
                         <linearGradient id="courtlineArea" x1="0" y1="0" x2="0" y2="1">
                           <stop offset="5%" stopColor="#EA580C" stopOpacity={0.3} />
@@ -533,11 +441,38 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                         dataKey="season"
                         stroke={axisColor}
                         fontSize={isMobile ? 8.5 : 9}
-                        height={isMobile ? 16 : 14}
+                        height={16}
                         minTickGap={14}
                         padding={{ left: 10, right: 10 }}
                         tickLine={false}
                         axisLine={false}
+                        tick={(tickProps: {
+                          x?: string | number;
+                          y?: string | number;
+                          payload?: { value?: string | number };
+                        }) => {
+                          const { x = 0, y = 0, payload } = tickProps;
+                          const season = payload?.value !== undefined ? String(payload.value) : '';
+                          const isSelected = season === selectedTrendSeason;
+                          return (
+                            <g
+                              transform={`translate(${x},${y})`}
+                              style={{ cursor: 'pointer', outline: 'none' }}
+                              onClick={() => setSelectedTrendSeason((prev) => toggleInspectedItem(prev, season))}
+                            >
+                              <text
+                                x={0}
+                                y={8}
+                                textAnchor="middle"
+                                fill={isSelected ? '#EA580C' : axisColor}
+                                fontSize={isMobile ? 8.5 : 9}
+                                fontWeight={isSelected ? 700 : 500}
+                              >
+                                {season}
+                              </text>
+                            </g>
+                          );
+                        }}
                       />
                       <YAxis
                         stroke={axisColor}
@@ -547,7 +482,6 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                         tickLine={false}
                         axisLine={false}
                       />
-                      <Tooltip contentStyle={tooltipStyle} />
                       <Area
                         type="monotone"
                         dataKey={trendMetric}
@@ -555,8 +489,36 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                         stroke="#EA580C"
                         strokeWidth={2}
                         fill="url(#courtlineArea)"
-                        dot={{ r: 2.5, fill: '#EA580C', strokeWidth: 0 }}
-                        activeDot={{ r: 4 }}
+                        activeDot={false}
+                        dot={(dotProps: {
+                          cx?: number;
+                          cy?: number;
+                          payload?: { season?: string };
+                        }) => {
+                          const { cx, cy, payload } = dotProps;
+                          const season = payload?.season;
+                          if (typeof cx !== 'number' || typeof cy !== 'number' || !season) {
+                            return <g key={`trend-empty-${cx}-${cy}`} />;
+                          }
+                          const isSelected = season === selectedTrendSeason;
+                          return (
+                            <g
+                              key={`trend-dot-${season}`}
+                              style={{ cursor: 'pointer' }}
+                              onClick={() => setSelectedTrendSeason((prev) => toggleInspectedItem(prev, season))}
+                            >
+                              <circle cx={cx} cy={cy} r={11} fill="transparent" />
+                              <circle
+                                cx={cx}
+                                cy={cy}
+                                r={isSelected ? 4 : 2.5}
+                                fill="#EA580C"
+                                stroke={isSelected ? (isDark ? '#FFFFFF' : '#0F172A') : 'none'}
+                                strokeWidth={isSelected ? 1.5 : 0}
+                              />
+                            </g>
+                          );
+                        }}
                         isAnimationActive={false}
                       />
                     </AreaChart>
@@ -673,11 +635,10 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                   </div>
                 </div>
 
-                {isMobile && chartLayout.requiresHorizontalScroll && (
-                  <div className="flex items-center justify-end text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                    <span>Swipe chart ← →</span>
-                  </div>
-                )}
+                <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                  <span>Tap a bar to inspect</span>
+                  {isMobile && chartLayout.requiresHorizontalScroll && <span>Swipe chart ← →</span>}
+                </div>
 
                 <div
                   data-testid="historical-form-chart-scroll"
@@ -710,15 +671,31 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                             const key = payload?.value !== undefined ? String(payload.value) : '';
                             const pt = key ? gameChartLookup.get(key) : undefined;
                             if (!pt) return <g />;
+                            const isSelected = pt.key === selectedFormKey;
                             return (
-                              <g transform={`translate(${x},${y})`}>
+                              <g
+                                transform={`translate(${x},${y})`}
+                                role="button"
+                                tabIndex={0}
+                                aria-label={`Inspect ${pt.matchupLabel} (${pt.date})`}
+                                data-form-tick-key={pt.key}
+                                style={{ cursor: 'pointer', outline: 'none' }}
+                                onClick={() => setSelectedFormKey((prev) => toggleInspectedItem(prev, pt.key))}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    setSelectedFormKey((prev) => toggleInspectedItem(prev, pt.key));
+                                  }
+                                }}
+                              >
+                                <rect x={-16} y={0} width={32} height={34} fill="transparent" />
                                 <text
                                   x={0}
                                   y={13}
                                   textAnchor="middle"
-                                  fill={opponentTickColor}
+                                  fill={isSelected ? '#EA580C' : opponentTickColor}
                                   fontSize={chartLayout.formChart.xTickFontSize}
-                                  fontWeight={700}
+                                  fontWeight={isSelected ? 800 : 700}
                                   fontFamily="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
                                 >
                                   {pt.opponent}
@@ -751,29 +728,56 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                           tickLine={false}
                           axisLine={false}
                         />
-                        <Tooltip
-                          cursor={{ fill: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.04)' }}
-                          wrapperStyle={{ pointerEvents: 'none', zIndex: 50 }}
-                          content={({ active, payload }) => {
-                            if (!active || !payload?.length || typeof document === 'undefined') return null;
-                            const pt = payload[0]?.payload as HistoricalFormPoint | undefined;
-                            if (!pt) return null;
-                            return renderHistoricalPopup(pt);
-                          }}
-                        />
                         <Bar
                           dataKey="value"
                           name={selectedMetricLabel}
                           radius={[4, 4, 0, 0]}
                           maxBarSize={chartLayout.formChart.maxBarSize}
                           isAnimationActive={false}
+                          cursor="pointer"
+                          onClick={(_barData, index) => {
+                            const pt = typeof index === 'number' ? gameChartData[index] : undefined;
+                            if (pt) {
+                              setSelectedFormKey((prev) => toggleInspectedItem(prev, pt.key));
+                            }
+                          }}
+                          background={(bgProps: {
+                            x?: number;
+                            y?: number;
+                            width?: number;
+                            height?: number;
+                            index?: number;
+                          }) => {
+                            const { x = 0, y = 0, width = 0, height = 0, index } = bgProps;
+                            const pt = typeof index === 'number' ? gameChartData[index] : undefined;
+                            if (!pt) return <g />;
+                            const isSelected = pt.key === selectedFormKey;
+                            return (
+                              <rect
+                                x={x}
+                                y={y}
+                                width={width}
+                                height={height}
+                                rx={4}
+                                fill={isSelected ? selectedColumnTint : 'transparent'}
+                                style={{ cursor: 'pointer' }}
+                                onClick={() => setSelectedFormKey((prev) => toggleInspectedItem(prev, pt.key))}
+                              />
+                            );
+                          }}
                         >
-                          {gameChartData.map((entry) => (
-                            <Cell
-                              key={entry.key}
-                              fill={entry.isAboveAvg ? aboveBarFill : belowBarFill}
-                            />
-                          ))}
+                          {gameChartData.map((entry) => {
+                            const isSelected = entry.key === selectedFormKey;
+                            return (
+                              <Cell
+                                key={entry.key}
+                                fill={entry.isAboveAvg ? aboveBarFill : belowBarFill}
+                                fillOpacity={selectedFormKey && !isSelected ? 0.42 : 1}
+                                stroke={isSelected ? selectedBarStroke : 'none'}
+                                strokeWidth={isSelected ? 1.75 : 0}
+                              />
+                            );
+                          })}
                         </Bar>
                         <ReferenceLine
                           y={seasonBaseline}
@@ -785,6 +789,46 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                     </ResponsiveContainer>
                   </div>
                 </div>
+
+                {inspectedFormPoint && (
+                  <CenteredChartInspector
+                    testId="historical-form-inspector"
+                    ariaLabel={`${inspectedFormPoint.matchupLabel} historical form details`}
+                    closeLabel="Close historical form inspector"
+                    maxWidthClass="w-[min(90vw,280px)]"
+                    onClose={() => setSelectedFormKey(null)}
+                  >
+                    <div className="pr-7 flex items-center justify-between gap-2">
+                      <span className="font-semibold text-sm text-slate-900 dark:text-white">
+                        {inspectedFormPoint.matchupLabel}
+                      </span>
+                      <span
+                        className="font-mono text-[10px] font-bold uppercase"
+                        style={{ color: inspectedFormPoint.home ? homeTickColor : awayTickColor }}
+                      >
+                        {inspectedFormPoint.venueLabel}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      {inspectedFormPoint.date} · {inspectedFormPoint.result} {inspectedFormPoint.score}
+                    </p>
+                    <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-white/10 flex items-baseline justify-between gap-3 font-mono tabular-nums">
+                      <span className="text-base font-bold text-slate-900 dark:text-white">
+                        {inspectedFormPoint.value} {selectedMetricLabel}
+                      </span>
+                      <span
+                        className="font-semibold whitespace-nowrap"
+                        style={{ color: inspectedFormPoint.isAboveAvg ? aboveBarFill : belowBarFill }}
+                      >
+                        {inspectedFormPoint.deltaFromAvg >= 0 ? '+' : ''}
+                        {inspectedFormPoint.deltaFromAvg.toFixed(1)}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                      {seasonLabel} Avg: {inspectedFormPoint.baseline.toFixed(1)}
+                    </p>
+                  </CenteredChartInspector>
+                )}
 
                 {/* Full Scrollable Last-20 Game Log Table */}
                 <div className="overflow-x-auto max-h-96 overflow-y-auto pt-2 border-t border-slate-100 dark:border-white/8">
@@ -1087,12 +1131,10 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                   </span>
                 </div>
 
-                {isMobile && (
-                  <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                    <span>L: PTS+REB+AST · R: +/-</span>
-                    {chartLayout.requiresHorizontalScroll && <span>Swipe chart ← →</span>}
-                  </div>
-                )}
+                <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                  <span>{isMobile ? 'Tap a bar · L: PRA · R: +/-' : 'Tap a bar to inspect game workload & rest'}</span>
+                  {isMobile && chartLayout.requiresHorizontalScroll && <span>Swipe chart ← →</span>}
+                </div>
 
                 {/* Dual-Axis ComposedChart: Stacked PTS/REB/AST Bars + +/- Line + Minutes Below Opponent */}
                 <div
@@ -1126,15 +1168,31 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                             const key = payload?.value !== undefined ? String(payload.value) : '';
                             const pt = key ? workloadLookup.get(key) : undefined;
                             if (!pt) return <g />;
+                            const isSelected = pt.key === selectedWorkloadKey;
                             return (
-                              <g transform={`translate(${x},${y})`}>
+                              <g
+                                transform={`translate(${x},${y})`}
+                                role="button"
+                                tabIndex={0}
+                                aria-label={`Inspect workload ${pt.matchupLabel} (${pt.date})`}
+                                data-workload-tick-key={pt.key}
+                                style={{ cursor: 'pointer', outline: 'none' }}
+                                onClick={() => setSelectedWorkloadKey((prev) => toggleInspectedItem(prev, pt.key))}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    setSelectedWorkloadKey((prev) => toggleInspectedItem(prev, pt.key));
+                                  }
+                                }}
+                              >
+                                <rect x={-16} y={0} width={32} height={46} fill="transparent" />
                                 <text
                                   x={0}
                                   y={isMobile ? 12 : 13}
                                   textAnchor="middle"
-                                  fill={opponentTickColor}
+                                  fill={isSelected ? '#EA580C' : opponentTickColor}
                                   fontSize={chartLayout.workloadChart.xTickFontSize}
-                                  fontWeight={700}
+                                  fontWeight={isSelected ? 800 : 700}
                                   fontFamily="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
                                 >
                                   {pt.opponent}
@@ -1184,16 +1242,6 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                           axisLine={false}
                           tickFormatter={(val: number) => (val > 0 ? `+${val}` : String(val))}
                         />
-                        <Tooltip
-                          cursor={{ fill: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.04)' }}
-                          wrapperStyle={{ pointerEvents: 'none', zIndex: 50 }}
-                          content={({ active, payload }) => {
-                            if (!active || !payload?.length || typeof document === 'undefined') return null;
-                            const pt = payload[0]?.payload as WorkloadEvaluationPoint | undefined;
-                            if (!pt) return null;
-                            return renderWorkloadPopup(pt);
-                          }}
-                        />
                         <ReferenceLine
                           yAxisId="right"
                           y={0}
@@ -1209,7 +1257,46 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                           fill={ptsBarFill}
                           maxBarSize={chartLayout.workloadChart.maxBarSize}
                           isAnimationActive={false}
-                        />
+                          cursor="pointer"
+                          onClick={(_barData, index) => {
+                            const pt = typeof index === 'number' ? workloadChartData[index] : undefined;
+                            if (pt) {
+                              setSelectedWorkloadKey((prev) => toggleInspectedItem(prev, pt.key));
+                            }
+                          }}
+                          background={(bgProps: {
+                            x?: number;
+                            y?: number;
+                            width?: number;
+                            height?: number;
+                            index?: number;
+                          }) => {
+                            const { x = 0, y = 0, width = 0, height = 0, index } = bgProps;
+                            const pt = typeof index === 'number' ? workloadChartData[index] : undefined;
+                            if (!pt) return <g />;
+                            const isSelected = pt.key === selectedWorkloadKey;
+                            return (
+                              <rect
+                                x={x}
+                                y={y}
+                                width={width}
+                                height={height}
+                                rx={4}
+                                fill={isSelected ? selectedColumnTint : 'transparent'}
+                                style={{ cursor: 'pointer' }}
+                                onClick={() => setSelectedWorkloadKey((prev) => toggleInspectedItem(prev, pt.key))}
+                              />
+                            );
+                          }}
+                        >
+                          {workloadChartData.map((entry) => (
+                            <Cell
+                              key={`pts-${entry.key}`}
+                              fill={ptsBarFill}
+                              fillOpacity={selectedWorkloadKey && entry.key !== selectedWorkloadKey ? 0.42 : 1}
+                            />
+                          ))}
+                        </Bar>
                         <Bar
                           yAxisId="left"
                           dataKey="reb"
@@ -1218,7 +1305,22 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                           fill={rebBarFill}
                           maxBarSize={chartLayout.workloadChart.maxBarSize}
                           isAnimationActive={false}
-                        />
+                          cursor="pointer"
+                          onClick={(_barData, index) => {
+                            const pt = typeof index === 'number' ? workloadChartData[index] : undefined;
+                            if (pt) {
+                              setSelectedWorkloadKey((prev) => toggleInspectedItem(prev, pt.key));
+                            }
+                          }}
+                        >
+                          {workloadChartData.map((entry) => (
+                            <Cell
+                              key={`reb-${entry.key}`}
+                              fill={rebBarFill}
+                              fillOpacity={selectedWorkloadKey && entry.key !== selectedWorkloadKey ? 0.42 : 1}
+                            />
+                          ))}
+                        </Bar>
                         <Bar
                           yAxisId="left"
                           dataKey="ast"
@@ -1228,7 +1330,22 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                           radius={[4, 4, 0, 0]}
                           maxBarSize={chartLayout.workloadChart.maxBarSize}
                           isAnimationActive={false}
-                        />
+                          cursor="pointer"
+                          onClick={(_barData, index) => {
+                            const pt = typeof index === 'number' ? workloadChartData[index] : undefined;
+                            if (pt) {
+                              setSelectedWorkloadKey((prev) => toggleInspectedItem(prev, pt.key));
+                            }
+                          }}
+                        >
+                          {workloadChartData.map((entry) => (
+                            <Cell
+                              key={`ast-${entry.key}`}
+                              fill={astBarFill}
+                              fillOpacity={selectedWorkloadKey && entry.key !== selectedWorkloadKey ? 0.42 : 1}
+                            />
+                          ))}
+                        </Bar>
                         <Line
                           yAxisId="right"
                           type="monotone"
@@ -1237,7 +1354,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                           stroke={pmLineStroke}
                           strokeWidth={2}
                           isAnimationActive={false}
-                          activeDot={{ r: 5.5, strokeWidth: 2, stroke: isDark ? '#0B0F14' : '#FFFFFF' }}
+                          activeDot={false}
                           dot={(dotProps: {
                             cx?: number;
                             cy?: number;
@@ -1248,29 +1365,34 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                               return <g key={`empty-${cx}-${cy}`} />;
                             }
                             const fill = payload.plusMinus >= 0 ? aboveBarFill : belowBarFill;
-                            if (payload.isBackToBack) {
-                              return (
+                            const isSelected = payload.key === selectedWorkloadKey;
+                            const baseRadius = payload.isBackToBack
+                              ? chartLayout.workloadChart.b2bDotRadius
+                              : chartLayout.workloadChart.dotRadius;
+                            return (
+                              <g
+                                key={`pm-dot-${payload.key}`}
+                                style={{ cursor: 'pointer' }}
+                                onClick={() => setSelectedWorkloadKey((prev) => toggleInspectedItem(prev, payload.key))}
+                              >
+                                <circle cx={cx} cy={cy} r={10} fill="transparent" />
                                 <circle
-                                  key={`b2b-dot-${payload.key}`}
                                   cx={cx}
                                   cy={cy}
-                                  r={chartLayout.workloadChart.b2bDotRadius}
+                                  r={isSelected ? baseRadius + 1.5 : baseRadius}
                                   fill={fill}
-                                  stroke={b2bAccent}
-                                  strokeWidth={2}
+                                  stroke={
+                                    isSelected
+                                      ? selectedBarStroke
+                                      : payload.isBackToBack
+                                        ? b2bAccent
+                                        : isDark
+                                          ? '#121821'
+                                          : '#FFFFFF'
+                                  }
+                                  strokeWidth={isSelected || payload.isBackToBack ? 2 : 1.5}
                                 />
-                              );
-                            }
-                            return (
-                              <circle
-                                key={`rest-dot-${payload.key}`}
-                                cx={cx}
-                                cy={cy}
-                                r={chartLayout.workloadChart.dotRadius}
-                                fill={fill}
-                                stroke={isDark ? '#121821' : '#FFFFFF'}
-                                strokeWidth={1.5}
-                              />
+                              </g>
                             );
                           }}
                         />
@@ -1278,6 +1400,87 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                     </ResponsiveContainer>
                   </div>
                 </div>
+
+                {inspectedWorkloadPoint && (
+                  <CenteredChartInspector
+                    testId="workload-inspector"
+                    ariaLabel={`${inspectedWorkloadPoint.matchupLabel} workload details`}
+                    closeLabel="Close workload inspector"
+                    maxWidthClass="w-[min(92vw,320px)]"
+                    onClose={() => setSelectedWorkloadKey(null)}
+                  >
+                    <div className="pr-7 flex items-center justify-between gap-2">
+                      <span className="font-semibold text-sm text-slate-900 dark:text-white">
+                        {inspectedWorkloadPoint.matchupLabel}
+                      </span>
+                      <span
+                        className="font-mono text-[10px] font-bold uppercase"
+                        style={{ color: inspectedWorkloadPoint.isBackToBack ? b2bAccent : axisColor }}
+                      >
+                        {inspectedWorkloadPoint.isBackToBack ? 'BACK-TO-BACK' : inspectedWorkloadPoint.restLabel}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      {inspectedWorkloadPoint.date} · {inspectedWorkloadPoint.result} {inspectedWorkloadPoint.score}
+                    </p>
+
+                    <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-white/10 grid grid-cols-4 gap-2 text-center font-mono tabular-nums">
+                      <div>
+                        <p className="text-base font-bold leading-tight" style={{ color: ptsBarFill }}>
+                          {inspectedWorkloadPoint.pts}
+                        </p>
+                        <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">PTS</p>
+                      </div>
+                      <div>
+                        <p className="text-base font-bold leading-tight" style={{ color: rebBarFill }}>
+                          {inspectedWorkloadPoint.reb}
+                        </p>
+                        <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">REB</p>
+                      </div>
+                      <div>
+                        <p className="text-base font-bold leading-tight" style={{ color: astBarFill }}>
+                          {inspectedWorkloadPoint.ast}
+                        </p>
+                        <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">AST</p>
+                      </div>
+                      <div>
+                        <p className="text-base font-bold leading-tight text-slate-900 dark:text-white">
+                          {inspectedWorkloadPoint.pts + inspectedWorkloadPoint.reb + inspectedWorkloadPoint.ast}
+                        </p>
+                        <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">PRA</p>
+                      </div>
+                    </div>
+
+                    <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-white/10 grid grid-cols-2 gap-x-4 gap-y-1 font-mono tabular-nums">
+                      <span className="text-slate-500 dark:text-slate-400">Plus/Minus</span>
+                      <span
+                        className="text-right font-bold"
+                        style={{ color: inspectedWorkloadPoint.plusMinus >= 0 ? aboveBarFill : belowBarFill }}
+                      >
+                        {formatSigned(inspectedWorkloadPoint.plusMinus)}
+                      </span>
+
+                      <span className="text-slate-500 dark:text-slate-400">Minutes</span>
+                      <span className="text-right font-bold" style={{ color: minLineStroke }}>
+                        {inspectedWorkloadPoint.min} MIN
+                      </span>
+
+                      <span className="text-slate-500 dark:text-slate-400">Days Rest</span>
+                      <span
+                        className="text-right font-semibold text-slate-700 dark:text-slate-300"
+                        style={{ color: inspectedWorkloadPoint.isBackToBack ? b2bAccent : undefined }}
+                      >
+                        {inspectedWorkloadPoint.isBackToBack
+                          ? '0 Days (B2B)'
+                          : typeof inspectedWorkloadPoint.daysRest === 'number'
+                            ? inspectedWorkloadPoint.daysRest === 1
+                              ? '1 Day'
+                              : `${inspectedWorkloadPoint.daysRest} Days`
+                            : '—'}
+                      </span>
+                    </div>
+                  </CenteredChartInspector>
+                )}
               </>
             ) : (
               <p className="text-xs text-slate-500 dark:text-slate-400 py-6 text-center">
@@ -1287,6 +1490,51 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
               </p>
             )}
           </section>
+
+          {inspectedTrendPoint && (
+            <CenteredChartInspector
+              testId="trend-inspector-readout"
+              ariaLabel={`${inspectedTrendPoint.season} multi-season stats`}
+              closeLabel={`Close ${inspectedTrendPoint.season} season inspector`}
+              maxWidthClass="w-[min(90vw,300px)]"
+              onClose={() => setSelectedTrendSeason(null)}
+            >
+              <div className="pr-7">
+                <p className="font-semibold text-sm text-slate-900 dark:text-white">
+                  {inspectedTrendPoint.season} Season
+                </p>
+                <p className="mt-0.5 text-[11px] font-mono text-[#EA580C] font-bold">
+                  {METRIC_LABELS[trendMetric]}: {formatTrendValue(trendMetric, inspectedTrendPoint[trendMetric])}
+                </p>
+              </div>
+              <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-white/10 grid grid-cols-3 gap-2 text-center font-mono tabular-nums">
+                <div>
+                  <p className="text-sm font-bold text-slate-900 dark:text-white">{inspectedTrendPoint.ppg.toFixed(1)}</p>
+                  <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">PPG</p>
+                </div>
+                <div>
+                  <p className="text-sm font-bold text-slate-900 dark:text-white">{inspectedTrendPoint.rpg.toFixed(1)}</p>
+                  <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">RPG</p>
+                </div>
+                <div>
+                  <p className="text-sm font-bold text-slate-900 dark:text-white">{inspectedTrendPoint.apg.toFixed(1)}</p>
+                  <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">APG</p>
+                </div>
+                <div>
+                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">{inspectedTrendPoint.fgPct.toFixed(1)}%</p>
+                  <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">FG%</p>
+                </div>
+                <div>
+                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">{inspectedTrendPoint.tsPct.toFixed(1)}%</p>
+                  <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">TS%</p>
+                </div>
+                <div>
+                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">{inspectedTrendPoint.per.toFixed(1)}</p>
+                  <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">PER</p>
+                </div>
+              </div>
+            </CenteredChartInspector>
+          )}
       </div>
     </div>
   );
