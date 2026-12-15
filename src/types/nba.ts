@@ -45,6 +45,7 @@ export interface SeasonStatLine {
   tov: number;
   fgPct: number;
   threePct: number;
+  tpm?: number;
   ftPct: number;
   tsPct: number;
   per: number;
@@ -228,6 +229,7 @@ export interface ScopedStatSummary {
   tov: number;
   fgPct: number;
   threePct: number;
+  tpm: number;
   tsPct: number;
   per: number;
   plusMinus: number;
@@ -261,6 +263,7 @@ export interface OpponentSeasonSplit {
   tov: number;
   fgPct: number;
   threePct: number;
+  tpm?: number;
   ftPct: number;
   tsPct: number;
   per: number;
@@ -281,6 +284,7 @@ export interface OpponentHistoricalSplit {
   tov: number;
   fgPct: number;
   threePct: number;
+  tpm?: number;
   ftPct: number;
   tsPct: number;
   per: number;

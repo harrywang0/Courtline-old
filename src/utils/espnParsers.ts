@@ -240,6 +240,7 @@ export function parseEspnByAthleteResponse(
     const fgm = round1(getVal('offensive', 'avgFieldGoalsMade'));
     const fga = round1(getVal('offensive', 'avgFieldGoalsAttempted'));
     const fgPct = round1(getVal('offensive', 'fieldGoalPct'));
+    const tpm = round1(getVal('offensive', 'avgThreePointFieldGoalsMade'));
     const threePct = round1(getVal('offensive', 'threePointFieldGoalPct'));
     const ftm = round1(getVal('offensive', 'avgFreeThrowsMade'));
     const fta = round1(getVal('offensive', 'avgFreeThrowsAttempted'));
@@ -267,6 +268,7 @@ export function parseEspnByAthleteResponse(
       tov,
       fgPct,
       threePct,
+      tpm,
       ftPct,
       tsPct,
       per,
@@ -357,6 +359,10 @@ export function parseEspnAthleteStats(
     const mpg = round1(toNumber(get('avgMinutes')));
     const [fgm, fga] = parseMadeAttempted(get('avgFieldGoalsMade-avgFieldGoalsAttempted'));
     const fgPct = round1(toNumber(get('fieldGoalPct')));
+    const [tpmRaw] = parseMadeAttempted(
+      get('avgThreePointFieldGoalsMade-avgThreePointFieldGoalsAttempted')
+    );
+    const tpm = round1(tpmRaw);
     const threePct = round1(toNumber(get('threePointFieldGoalPct')));
     const [ftm, fta] = parseMadeAttempted(get('avgFreeThrowsMade-avgFreeThrowsAttempted'));
     const ftPct = round1(toNumber(get('freeThrowPct')));
@@ -384,6 +390,7 @@ export function parseEspnAthleteStats(
       tov,
       fgPct,
       threePct,
+      tpm,
       ftPct,
       tsPct,
       per,
@@ -1087,6 +1094,7 @@ export function parseEspnOpponentSplits(
       tov,
       fgPct,
       threePct,
+      tpm: round1(tpm),
       ftPct,
       tsPct,
       per,
@@ -1127,6 +1135,7 @@ export function parseEspnOpponentSplits(
       tov: 0,
       fgPct: 0,
       threePct: 0,
+      tpm: 0,
       ftPct: 0,
       tsPct: 0,
       per: 0,
@@ -1144,6 +1153,7 @@ export function parseEspnOpponentSplits(
   const tov = round1(sumTov / totalGp);
   const avgFgm = sumFgm / totalGp;
   const avgFga = sumFga / totalGp;
+  const avgTpm = round1(sumTpm / totalGp);
   const avgFtm = sumFtm / totalGp;
   const avgFta = sumFta / totalGp;
   const fgPct = sumFga > 0 ? round1((sumFgm / sumFga) * 100) : 0;
@@ -1184,6 +1194,7 @@ export function parseEspnOpponentSplits(
     tov,
     fgPct,
     threePct,
+    tpm: avgTpm,
     ftPct,
     tsPct,
     per,

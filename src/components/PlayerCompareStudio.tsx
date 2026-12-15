@@ -62,10 +62,11 @@ interface PlayerCompareStudioProps {
 }
 
 const COMPARE_METRICS: TrendMetricKey[] = ['ppg', 'rpg', 'apg', 'tsPct', 'threePct', 'per'];
-const FORM_METRICS: { key: 'pts' | 'reb' | 'ast'; label: string }[] = [
+const FORM_METRICS: { key: 'pts' | 'reb' | 'ast' | 'tpm'; label: string }[] = [
   { key: 'pts', label: 'Points' },
   { key: 'reb', label: 'Rebounds' },
   { key: 'ast', label: 'Assists' },
+  { key: 'tpm', label: '3PT' },
 ];
 
 function formatSignedDelta(delta: number | null, unit = ''): string {
@@ -92,7 +93,7 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
   const isMobile = useIsMobileViewport();
   const [baselineScope, setBaselineScope] = useState<'season' | 'career'>('season');
   const [customOpponent, setCustomOpponent] = useState<string | null>(null);
-  const [formMetric, setFormMetric] = useState<'pts' | 'reb' | 'ast'>('pts');
+  const [formMetric, setFormMetric] = useState<'pts' | 'reb' | 'ast' | 'tpm'>('pts');
   const [chartMode, setChartMode] = useState<'bars' | 'trend'>('bars');
   const [trendMetric, setTrendMetric] = useState<TrendMetricKey>('ppg');
   const [presetName, setPresetName] = useState('');
@@ -216,6 +217,8 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
         return baselineStats.rpg;
       case 'ast':
         return baselineStats.apg;
+      case 'tpm':
+        return baselineStats.tpm;
     }
   }, [baselineStats, formMetric]);
 
@@ -243,10 +246,11 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
   // Grouped bar chart comparing vs Opponent Team against Season / Career Baseline
   const barChartData = useMemo(() => {
     if (!vsTeamStats || !baselineStats) return [];
-    const cats: { metric: string; key: 'ppg' | 'rpg' | 'apg' | 'per' | 'mpg' }[] = [
+    const cats: { metric: string; key: 'ppg' | 'rpg' | 'apg' | 'tpm' | 'per' | 'mpg' }[] = [
       { metric: 'PPG', key: 'ppg' },
       { metric: 'RPG', key: 'rpg' },
       { metric: 'APG', key: 'apg' },
+      { metric: '3PT', key: 'tpm' },
       { metric: 'PER', key: 'per' },
       { metric: 'MPG', key: 'mpg' },
     ];
@@ -626,7 +630,7 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                       {' '}
                       · L{last6Games.length} vs {activeOpponent}: {last6Summary.ppg.toFixed(1)} PPG ·{' '}
                       {last6Summary.rpg.toFixed(1)} RPG · {last6Summary.apg.toFixed(1)} APG ·{' '}
-                      {last6Summary.fgPct.toFixed(1)}% FG
+                      {last6Summary.tpm.toFixed(1)} 3PT · {last6Summary.fgPct.toFixed(1)}% FG
                     </span>
                   )}
                 </p>
@@ -862,6 +866,11 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                       <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-white/10 flex items-baseline justify-between gap-3 font-mono tabular-nums">
                         <span className="text-base font-bold text-slate-900 dark:text-white">
                           {inspectedLast6Point.value} {selectedFormMetricLabel}
+                          {formMetric === 'tpm' && (
+                            <span className="ml-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                              ({inspectedLast6Point.tpm}-{inspectedLast6Point.tpa})
+                            </span>
+                          )}
                         </span>
                         <span
                           className="font-semibold whitespace-nowrap"

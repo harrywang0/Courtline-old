@@ -498,6 +498,14 @@ const PLAYER_SEEDS: PlayerSeed[] = [
 export const NBA_PLAYERS: NBAPlayer[] = PLAYER_SEEDS.map((seed) => {
   const teamInfo = NBA_TEAMS[seed.team];
   const last20 = buildLast20(seed);
+  const avgTpm =
+    last20.length > 0
+      ? round1(last20.reduce((acc, g) => acc + g.tpm, 0) / last20.length)
+      : 0;
+  const careerTpm =
+    seed.current.ppg > 0
+      ? round1(avgTpm * (seed.career.ppg / seed.current.ppg))
+      : avgTpm;
   return {
     id: seed.id,
     name: seed.name,
@@ -512,8 +520,8 @@ export const NBA_PLAYERS: NBAPlayer[] = PLAYER_SEEDS.map((seed) => {
     experience: Math.max(1, 2026 - seed.draftYear),
     careerHighPts: seed.careerHighPts,
     careerPointsTotal: seed.careerPointsTotal,
-    seasonStats: { season: '2025-26', team: seed.team, ...seed.current },
-    careerStats: { season: 'Career', team: seed.team, ...seed.career },
+    seasonStats: { season: '2025-26', team: seed.team, ...seed.current, tpm: seed.current.tpm ?? avgTpm },
+    careerStats: { season: 'Career', team: seed.team, ...seed.career, tpm: seed.career.tpm ?? careerTpm },
     history: buildHistory(seed),
     last10: last20.slice(-10),
     last20,

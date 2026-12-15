@@ -50,6 +50,40 @@ export interface SeasonTrajectoryPoint {
   [playerId: string]: string | number;
 }
 
+export type FormMetricKey = 'pts' | 'reb' | 'ast' | 'tpm';
+
+export const FORM_METRIC_ORDER: readonly FormMetricKey[] = ['pts', 'reb', 'ast', 'tpm'];
+
+export const FORM_METRIC_SHORT_LABELS: Record<FormMetricKey, string> = {
+  pts: 'PTS',
+  reb: 'REB',
+  ast: 'AST',
+  tpm: '3PT',
+};
+
+export function toggleFormMetric(
+  active: readonly FormMetricKey[],
+  metric: FormMetricKey
+): FormMetricKey[] {
+  const nextSet = new Set<FormMetricKey>(active);
+  if (nextSet.has(metric)) {
+    nextSet.delete(metric);
+  } else {
+    nextSet.add(metric);
+  }
+  return FORM_METRIC_ORDER.filter((m) => nextSet.has(m));
+}
+
+export function formatCombinedFormAvgLabel(
+  active: readonly FormMetricKey[],
+  combinedAvg: number
+): string {
+  const tags = FORM_METRIC_ORDER.filter((m) => active.includes(m)).map(
+    (m) => FORM_METRIC_SHORT_LABELS[m]
+  );
+  return `Combined ${tags.join(', ')} AVG: ${combinedAvg.toFixed(1)}`;
+}
+
 export interface HistoricalFormPoint {
   key: string;
   opponent: string;
@@ -65,6 +99,11 @@ export interface HistoricalFormPoint {
   baseline: number;
   deltaFromAvg: number;
   isAboveAvg: boolean;
+  pts: number;
+  reb: number;
+  ast: number;
+  tpm: number;
+  tpa: number;
 }
 
 export interface WorkloadEvaluationPoint {
@@ -79,6 +118,8 @@ export interface WorkloadEvaluationPoint {
   pts: number;
   reb: number;
   ast: number;
+  tpm: number;
+  tpa: number;
   plusMinus: number;
   isBackToBack: boolean;
   daysRest: number | null;
@@ -93,6 +134,7 @@ export interface RestSplitMetrics {
   ppg: number;
   rpg: number;
   apg: number;
+  tpm: number;
   mpg: number;
   avgPlusMinus: number;
   fgPct: number;
@@ -154,9 +196,20 @@ export function getRecentGamesWindow(player: NBAPlayer, count: number): GameLogE
   return sourceGames.slice(-count);
 }
 
+export function getPlayerSeasonThreePtAvg(player: NBAPlayer): number {
+  if (typeof player.seasonStats.tpm === 'number' && Number.isFinite(player.seasonStats.tpm)) {
+    return round1(player.seasonStats.tpm);
+  }
+  const sourceGames =
+    player.last20 && player.last20.length > 0 ? player.last20 : player.last10;
+  if (sourceGames.length === 0) return 0;
+  const totalTpm = sourceGames.reduce((acc, g) => acc + g.tpm, 0);
+  return round1(totalTpm / sourceGames.length);
+}
+
 export function computeRecentGamesSummary(
   games: GameLogEntry[],
-  fallback: Pick<NBAPlayer['seasonStats'], 'ppg' | 'rpg' | 'apg' | 'spg' | 'bpg' | 'tov' | 'fgPct' | 'threePct' | 'tsPct' | 'per' | 'plusMinus' | 'mpg'>,
+  fallback: Pick<NBAPlayer['seasonStats'], 'ppg' | 'rpg' | 'apg' | 'spg' | 'bpg' | 'tov' | 'fgPct' | 'threePct' | 'tpm' | 'tsPct' | 'per' | 'plusMinus' | 'mpg'>,
   hasLiveData = false,
   scope: StatScope = 'last10'
 ): ScopedStatSummary {
@@ -172,6 +225,7 @@ export function computeRecentGamesSummary(
       tov: fallback.tov,
       fgPct: fallback.fgPct,
       threePct: fallback.threePct,
+      tpm: fallback.tpm ?? 0,
       tsPct: fallback.tsPct,
       per: fallback.per,
       plusMinus: fallback.plusMinus,
@@ -199,6 +253,7 @@ export function computeRecentGamesSummary(
   );
   const fgPct = sum.fga > 0 ? round1((sum.fgm / sum.fga) * 100) : fallback.fgPct;
   const threePct = sum.tpa > 0 ? round1((sum.tpm / sum.tpa) * 100) : fallback.threePct;
+  const tpm = round1(sum.tpm / count);
   const estFta = sum.pts > sum.fgm * 2 + sum.tpm ? (sum.pts - (sum.fgm * 2 + sum.tpm)) / 0.8 : 0;
   const tsDenom = 2 * (sum.fga + 0.44 * estFta);
   const tsPct = tsDenom > 0 ? clamp(round1((sum.pts / tsDenom) * 100), 40, 78) : fallback.tsPct;
@@ -221,6 +276,7 @@ export function computeRecentGamesSummary(
     tov,
     fgPct,
     threePct,
+    tpm,
     tsPct,
     per,
     plusMinus: round1(sum.pm / count),
@@ -229,6 +285,8 @@ export function computeRecentGamesSummary(
 }
 
 export function getScopedStats(player: NBAPlayer, scope: StatScope): ScopedStatSummary {
+  const fallbackSeasonTpm = getPlayerSeasonThreePtAvg(player);
+
   if (scope === 'career') {
     const c = player.careerStats;
     return {
@@ -242,6 +300,7 @@ export function getScopedStats(player: NBAPlayer, scope: StatScope): ScopedStatS
       tov: c.tov,
       fgPct: c.fgPct,
       threePct: c.threePct,
+      tpm: typeof c.tpm === 'number' && Number.isFinite(c.tpm) ? round1(c.tpm) : fallbackSeasonTpm,
       tsPct: c.tsPct,
       per: c.per,
       plusMinus: c.plusMinus,
@@ -281,6 +340,7 @@ export function getScopedStats(player: NBAPlayer, scope: StatScope): ScopedStatS
       tov: b.tov,
       fgPct,
       threePct,
+      tpm: b.tpm,
       tsPct,
       per: gameScore,
       plusMinus: b.plusMinus,
@@ -300,6 +360,7 @@ export function getScopedStats(player: NBAPlayer, scope: StatScope): ScopedStatS
     tov: s.tov,
     fgPct: s.fgPct,
     threePct: s.threePct,
+    tpm: fallbackSeasonTpm,
     tsPct: s.tsPct,
     per: s.per,
     plusMinus: s.plusMinus,
@@ -364,7 +425,7 @@ export function buildSeasonTrajectorySeries(
 
 export function buildHistoricalFormSeries(
   games: GameLogEntry[],
-  metric: 'pts' | 'reb' | 'ast',
+  metric: FormMetricKey,
   baseline: number
 ): HistoricalFormPoint[] {
   return games.map((g, idx) => {
@@ -388,6 +449,11 @@ export function buildHistoricalFormSeries(
       baseline,
       deltaFromAvg,
       isAboveAvg,
+      pts: g.pts,
+      reb: g.reb,
+      ast: g.ast,
+      tpm: g.tpm,
+      tpa: g.tpa,
     };
   });
 }
@@ -438,6 +504,8 @@ export function buildWorkloadEvaluationSeries(
       pts: g.pts,
       reb: g.reb,
       ast: g.ast,
+      tpm: g.tpm,
+      tpa: g.tpa,
       plusMinus: g.plusMinus,
       isBackToBack,
       daysRest,
@@ -457,6 +525,7 @@ function summarizeRestBucket(games: GameLogEntry[]): RestSplitMetrics {
       ppg: 0,
       rpg: 0,
       apg: 0,
+      tpm: 0,
       mpg: 0,
       avgPlusMinus: 0,
       fgPct: 0,
@@ -467,6 +536,7 @@ function summarizeRestBucket(games: GameLogEntry[]): RestSplitMetrics {
   let pts = 0;
   let reb = 0;
   let ast = 0;
+  let tpm = 0;
   let min = 0;
   let pm = 0;
   let fgm = 0;
@@ -477,6 +547,7 @@ function summarizeRestBucket(games: GameLogEntry[]): RestSplitMetrics {
     pts += g.pts;
     reb += g.reb;
     ast += g.ast;
+    tpm += g.tpm;
     min += g.min;
     pm += g.plusMinus;
     fgm += g.fgm;
@@ -492,6 +563,7 @@ function summarizeRestBucket(games: GameLogEntry[]): RestSplitMetrics {
     ppg: round1(pts / gp),
     rpg: round1(reb / gp),
     apg: round1(ast / gp),
+    tpm: round1(tpm / gp),
     mpg: round1(min / gp),
     avgPlusMinus: round1(pm / gp),
     fgPct: fga > 0 ? round1((fgm / fga) * 100) : 0,
@@ -630,6 +702,7 @@ export function computeOpponentSplitFromGameLog(
       tov: 0,
       fgPct: 0,
       threePct: 0,
+      tpm: 0,
       ftPct: 0,
       tsPct: 0,
       per: 0,
@@ -666,6 +739,7 @@ export function computeOpponentSplitFromGameLog(
   const mpg = round1(sum.min / count);
   const fgPct = sum.fga > 0 ? round1((sum.fgm / sum.fga) * 100) : player.seasonStats.fgPct;
   const threePct = sum.tpa > 0 ? round1((sum.tpm / sum.tpa) * 100) : player.seasonStats.threePct;
+  const tpm = round1(sum.tpm / count);
   const estFta = sum.pts > sum.fgm * 2 + sum.tpm ? (sum.pts - (sum.fgm * 2 + sum.tpm)) / 0.8 : 0;
   const tsDenom = 2 * (sum.fga + 0.44 * estFta);
   const tsPct = tsDenom > 0 ? clamp(round1((sum.pts / tsDenom) * 100), 40, 82) : player.seasonStats.tsPct;
@@ -686,6 +760,7 @@ export function computeOpponentSplitFromGameLog(
     tov,
     fgPct,
     threePct,
+    tpm,
     ftPct: player.seasonStats.ftPct,
     tsPct,
     per,
@@ -702,6 +777,7 @@ export function computeOpponentSplitFromGameLog(
         tov,
         fgPct,
         threePct,
+        tpm,
         ftPct: player.seasonStats.ftPct,
         tsPct,
         per,
@@ -717,6 +793,12 @@ export function getEffectiveMatchupStats(
   split?: OpponentHistoricalSplit | null
 ): ScopedStatSummary & { isOpponentHistory: boolean; gamesVsOpponent: number } {
   if (split && split.hasHistory && split.gamesPlayed > 0) {
+    const fallbackTpm =
+      typeof split.tpm === 'number' && Number.isFinite(split.tpm)
+        ? round1(split.tpm)
+        : split.recentGames && split.recentGames.length > 0
+          ? round1(split.recentGames.reduce((acc, g) => acc + g.tpm, 0) / split.recentGames.length)
+          : getPlayerSeasonThreePtAvg(player);
     return {
       scope: 'career',
       hasLiveData: Boolean(player.liveBox),
@@ -728,6 +810,7 @@ export function getEffectiveMatchupStats(
       tov: split.tov,
       fgPct: split.fgPct,
       threePct: split.threePct,
+      tpm: fallbackTpm,
       tsPct: split.tsPct,
       per: split.per,
       plusMinus: player.seasonStats.plusMinus,

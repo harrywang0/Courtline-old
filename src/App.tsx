@@ -36,6 +36,7 @@ import {
   sanitizeId,
   shouldTriggerNotification,
 } from './utils/nbaAnalytics';
+import { resolveTabNavigation } from './utils/navigationState';
 import {
   getNotificationPermission,
   requestNotificationPermission,
@@ -89,7 +90,7 @@ export default function App() {
   const [lastSelectedPlayerId, setLastSelectedPlayerId] = useState<string>(
     NBA_PLAYERS[0]?.id ?? 'nikola-jokic'
   );
-  const [, setHasUserSelectedPlayer] = useState(false);
+  const [hasUserSelectedPlayer, setHasUserSelectedPlayer] = useState(false);
   const [teamMatchups, setTeamMatchups] = useState<Record<string, NextTeamMatchup | null>>({});
   const [loadingMatchupTeam, setLoadingMatchupTeam] = useState<string | null>(null);
   const [pushPermission, setPushPermission] = useState<PushPermissionState>(() =>
@@ -458,10 +459,25 @@ export default function App() {
     setActiveTab(returnTab);
   }, [returnTab]);
 
-  const handleNavigateTab = useCallback((tab: ActiveTab) => {
-    setSelectedPlayerId(null);
-    setActiveTab(tab);
-  }, []);
+  const handleNavigateTab = useCallback(
+    (tab: ActiveTab) => {
+      const next = resolveTabNavigation(
+        {
+          activeTab,
+          selectedPlayerId,
+          lastSelectedPlayerId,
+          hasUserSelectedPlayer,
+        },
+        tab
+      );
+      setSelectedPlayerId(next.selectedPlayerId);
+      setActiveTab(next.activeTab);
+      if (next.selectedPlayerId) {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
+    },
+    [activeTab, selectedPlayerId, lastSelectedPlayerId, hasUserSelectedPlayer]
+  );
 
   // Allow pressing Escape to return from the inline player detail screen to the previous tab
   useEffect(() => {
@@ -691,14 +707,14 @@ export default function App() {
   const navItems: { id: ActiveTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'live', label: 'Live', icon: Activity },
     { id: 'players', label: 'Players', icon: Users },
-    { id: 'compare', label: 'Compare', icon: GitCompare },
+    { id: 'compare', label: 'Matchup', icon: GitCompare },
     { id: 'alerts', label: 'Alerts', icon: Bell },
   ];
 
   const previousScreenLabelMap: Record<ActiveTab, string> = {
     live: 'Live Scoreboard',
     players: 'Players',
-    compare: 'Compare',
+    compare: 'Matchup',
     alerts: 'Alerts',
   };
 

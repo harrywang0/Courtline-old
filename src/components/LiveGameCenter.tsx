@@ -279,7 +279,7 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
               No NBA games scheduled today
             </p>
             <p className="text-sm text-slate-500 dark:text-slate-400">
-              Today&apos;s slate is clear. Explore the Players or Compare tabs to inspect upcoming matchups and season stats.
+              Today&apos;s slate is clear. Explore the Players or Matchup tabs to inspect upcoming matchups and season stats.
             </p>
           </div>
         ) : (

@@ -52,6 +52,7 @@ describe('ESPN NBA API Parsers', () => {
             'avgFieldGoalsMade',
             'avgFieldGoalsAttempted',
             'fieldGoalPct',
+            'avgThreePointFieldGoalsMade',
             'threePointFieldGoalPct',
             'avgFreeThrowsMade',
             'avgFreeThrowsAttempted',
@@ -78,7 +79,7 @@ describe('ESPN NBA API Parsers', () => {
           },
           categories: [
             { name: 'general', values: [21, 36.5, 6.8] },
-            { name: 'offensive', values: [35.9, 11.5, 25.3, 45.4, 35.2, 8.3, 9.7, 86.2, 7.9, 4.9, 753] },
+            { name: 'offensive', values: [35.9, 11.5, 25.3, 45.4, 3.8, 35.2, 8.3, 9.7, 86.2, 7.9, 4.9, 753] },
             { name: 'defensive', values: [1.9, 0.6] },
           ],
         },
@@ -94,6 +95,7 @@ describe('ESPN NBA API Parsers', () => {
     assert.equal(p.team, 'LAL');
     assert.equal(p.conference, 'West');
     assert.equal(p.seasonStats.ppg, 35.9);
+    assert.equal(p.seasonStats.tpm, 3.8);
     assert.equal(p.seasonStats.tsPct, 60.7);
     assert.ok(p.seasonStats.per > 20);
   });
@@ -108,6 +110,7 @@ describe('ESPN NBA API Parsers', () => {
             'avgMinutes',
             'avgFieldGoalsMade-avgFieldGoalsAttempted',
             'fieldGoalPct',
+            'avgThreePointFieldGoalsMade-avgThreePointFieldGoalsAttempted',
             'threePointFieldGoalPct',
             'avgFreeThrowsMade-avgFreeThrowsAttempted',
             'freeThrowPct',
@@ -122,15 +125,15 @@ describe('ESPN NBA API Parsers', () => {
             {
               teamSlug: 'los-angeles-lakers',
               season: { year: 2026, displayName: '2025-26' },
-              stats: ['64', '35.8', '10.8-22.8', '47.6', '36.6', '7.9-10.1', '78.0', '7.7', '8.3', '0.5', '1.6', '4.0', '33.5'],
+              stats: ['64', '35.8', '10.8-22.8', '47.6', '3.9-10.6', '36.6', '7.9-10.1', '78.0', '7.7', '8.3', '0.5', '1.6', '4.0', '33.5'],
             },
             {
               teamSlug: 'los-angeles-lakers',
               season: { year: 2027, displayName: '2026-27' },
-              stats: ['21', '36.5', '11.5-25.3', '45.4', '35.2', '8.3-9.7', '86.2', '6.8', '7.9', '0.6', '1.9', '4.9', '35.9'],
+              stats: ['21', '36.5', '11.5-25.3', '45.4', '3.8-10.8', '35.2', '8.3-9.7', '86.2', '6.8', '7.9', '0.6', '1.9', '4.9', '35.9'],
             },
           ],
-          totals: ['535', '35.1', '9.9-21.1', '46.8', '35.2', '6.5-8.5', '76.0', '8.4', '8.2', '0.5', '1.3', '4.0', '29.5'],
+          totals: ['535', '35.1', '9.9-21.1', '46.8', '3.1-8.8', '35.2', '6.5-8.5', '76.0', '8.4', '8.2', '0.5', '1.3', '4.0', '29.5'],
         },
         {
           name: 'totals',
@@ -144,7 +147,9 @@ describe('ESPN NBA API Parsers', () => {
     assert.equal(parsed.history.length, 2);
     assert.equal(parsed.history[0].season, '2025-26');
     assert.equal(parsed.history[1].ppg, 35.9);
+    assert.equal(parsed.history[1].tpm, 3.8);
     assert.equal(parsed.careerStats?.ppg, 29.5);
+    assert.equal(parsed.careerStats?.tpm, 3.1);
     assert.equal(parsed.careerPointsTotal, 15774);
   });
 
@@ -418,6 +423,7 @@ describe('ESPN NBA API Parsers', () => {
     assert.equal(split.apg, 10.0);
     assert.equal(split.fgPct, 55.0);
     assert.equal(split.threePct, 50.0);
+    assert.equal(split.tpm, 5.0);
     assert.equal(split.seasonsSpan, '2025-26 – 2026-27');
     assert.equal(split.bySeason.length, 2);
   });

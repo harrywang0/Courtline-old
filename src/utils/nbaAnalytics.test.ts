@@ -15,9 +15,12 @@ import {
   filterAndSortPlayers,
   findDefaultMatchupCounterpart,
   findMatchupFromScoreboard,
+  FORM_METRIC_ORDER,
+  formatCombinedFormAvgLabel,
   getAvailableDayTeams,
   getEffectiveMatchupStats,
   getLastOpponentGames,
+  getPlayerSeasonThreePtAvg,
   getRecentGamesAgainstOpponent,
   getRecentGamesWindow,
   getScopedStats,
@@ -25,6 +28,7 @@ import {
   isTripleDouble,
   sanitizeFavoritePlayerIds,
   shouldTriggerNotification,
+  toggleFormMetric,
 } from './nbaAnalytics';
 
 test('getScopedStats accurately switches between season, career, last20, last10, and live scopes', () => {
@@ -224,6 +228,65 @@ test('buildHistoricalFormSeries marks above/below average bars and home/away opp
   assert.equal(series[1].matchupLabel, '@ MEM');
   assert.equal(series[1].isAboveAvg, true);
   assert.equal(series[1].deltaFromAvg, 2.1);
+
+  // 3PT made (tpm) bar series compares each game's made threes against 3PT avg baseline
+  const threeSeries = buildHistoricalFormSeries(sampleGames, 'tpm', 3.5);
+  assert.equal(threeSeries[0].value, 3);
+  assert.equal(threeSeries[0].isAboveAvg, false);
+  assert.equal(threeSeries[0].deltaFromAvg, -0.5);
+  assert.equal(threeSeries[0].tpm, 3);
+  assert.equal(threeSeries[0].tpa, 9);
+  assert.equal(threeSeries[1].value, 5);
+  assert.equal(threeSeries[1].isAboveAvg, true);
+  assert.equal(threeSeries[1].deltaFromAvg, 1.5);
+  // Every point exposes all four form metrics simultaneously for multi-stat rendering
+  assert.equal(threeSeries[0].pts, 28);
+  assert.equal(threeSeries[0].reb, 8);
+  assert.equal(threeSeries[0].ast, 9);
+  assert.equal(threeSeries[0].tpm, 3);
+});
+
+test('toggleFormMetric supports turning on all four stats, preserving canonical order, and turning off any stat', () => {
+  // Default: points only
+  let active = ['pts'] as ('pts' | 'reb' | 'ast' | 'tpm')[];
+
+  // Turn on 3PT, then Rebounds, then Assists -> always ordered pts, reb, ast, tpm
+  active = toggleFormMetric(active, 'tpm');
+  assert.deepEqual(active, ['pts', 'tpm']);
+
+  active = toggleFormMetric(active, 'reb');
+  assert.deepEqual(active, ['pts', 'reb', 'tpm']);
+
+  active = toggleFormMetric(active, 'ast');
+  assert.deepEqual(active, [...FORM_METRIC_ORDER]);
+
+  // Turn off Points while keeping others active
+  active = toggleFormMetric(active, 'pts');
+  assert.deepEqual(active, ['reb', 'ast', 'tpm']);
+
+  // Turn off remaining stats one by one all the way to empty
+  active = toggleFormMetric(active, 'reb');
+  active = toggleFormMetric(active, 'ast');
+  active = toggleFormMetric(active, 'tpm');
+  assert.deepEqual(active, []);
+
+  // Re-enable single stat cleanly
+  active = toggleFormMetric(active, 'ast');
+  assert.deepEqual(active, ['ast']);
+
+  // Combined label reflects whichever stats are toggled in canonical order without parentheses
+  assert.equal(
+    formatCombinedFormAvgLabel(['pts', 'reb', 'ast', 'tpm'], 55.2),
+    'Combined PTS, REB, AST, 3PT AVG: 55.2'
+  );
+  assert.equal(
+    formatCombinedFormAvgLabel(['tpm', 'pts'], 40.5),
+    'Combined PTS, 3PT AVG: 40.5'
+  );
+  assert.equal(
+    formatCombinedFormAvgLabel(['reb', 'ast'], 14.7),
+    'Combined REB, AST AVG: 14.7'
+  );
 });
 
 test('findMatchupFromScoreboard prioritizes live over scheduled and skips final games', () => {
@@ -548,11 +611,13 @@ test('buildWorkloadEvaluationSeries and computeBackToBackSplits evaluate +/-, mi
   assert.equal(splits.b2b?.ppg, 24.0);
   assert.equal(splits.b2b?.rpg, 6.0);
   assert.equal(splits.b2b?.apg, 5.0);
+  assert.equal(splits.b2b?.tpm, 2.0);
   assert.equal(splits.b2b?.mpg, 32.0);
   assert.equal(splits.b2b?.avgPlusMinus, -8.0);
   assert.equal(splits.rested?.ppg, 33.0);
   assert.equal(splits.rested?.rpg, 9.0);
   assert.equal(splits.rested?.apg, 8.5);
+  assert.equal(splits.rested?.tpm, 3.5);
   assert.equal(splits.rested?.mpg, 36.0);
   assert.equal(splits.rested?.avgPlusMinus, 12.0);
   assert.equal(splits.overall.avgDaysRest, 1.3);
@@ -563,5 +628,9 @@ test('buildWorkloadEvaluationSeries and computeBackToBackSplits evaluate +/-, mi
   assert.equal(splits.apgDelta, -3.5);
   assert.equal(splits.mpgDelta, -4.0);
   assert.equal(splits.plusMinusDelta, -20.0);
+
+  const jokic = NBA_PLAYERS.find((p) => p.id === 'nikola-jokic')!;
+  assert.ok(getPlayerSeasonThreePtAvg(jokic) >= 0);
+  assert.equal(getScopedStats(jokic, 'season').tpm, getPlayerSeasonThreePtAvg(jokic));
 });
 

@@ -21,8 +21,13 @@ import {
   buildHistoricalFormSeries,
   buildWorkloadEvaluationSeries,
   computeBackToBackSplits,
+  FORM_METRIC_ORDER,
+  formatCombinedFormAvgLabel,
+  getPlayerSeasonThreePtAvg,
   getScopedStats,
   METRIC_LABELS,
+  toggleFormMetric,
+  type FormMetricKey,
   type HistoricalFormPoint,
   type WorkloadEvaluationPoint,
 } from '../utils/nbaAnalytics';
@@ -43,10 +48,11 @@ interface PlayerDetailModalProps {
 }
 
 const TREND_METRICS: TrendMetricKey[] = ['ppg', 'rpg', 'apg', 'fgPct', 'threePct', 'tsPct', 'per'];
-const GAME_METRICS: { key: 'pts' | 'reb' | 'ast'; label: string }[] = [
-  { key: 'pts', label: 'Points' },
-  { key: 'reb', label: 'Rebounds' },
-  { key: 'ast', label: 'Assists' },
+const GAME_METRICS: { key: FormMetricKey; label: string; shortLabel: string }[] = [
+  { key: 'pts', label: 'Points', shortLabel: 'PTS' },
+  { key: 'reb', label: 'Rebounds', shortLabel: 'REB' },
+  { key: 'ast', label: 'Assists', shortLabel: 'AST' },
+  { key: 'tpm', label: '3PT', shortLabel: '3PT' },
 ];
 
 export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
@@ -59,8 +65,12 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
 }) => {
   const isMobile = useIsMobileViewport();
   const hasManualWindowRef = useRef(false);
+  const formScrollRef = useRef<HTMLDivElement | null>(null);
+  const workloadScrollRef = useRef<HTMLDivElement | null>(null);
+  const [formContainerWidth, setFormContainerWidth] = useState<number>(0);
+  const [workloadContainerWidth, setWorkloadContainerWidth] = useState<number>(0);
   const [trendMetric, setTrendMetric] = useState<TrendMetricKey>('ppg');
-  const [gameMetric, setGameMetric] = useState<'pts' | 'reb' | 'ast'>('pts');
+  const [selectedFormMetrics, setSelectedFormMetrics] = useState<FormMetricKey[]>(['pts']);
   const [gameWindow, setGameWindow] = useState<10 | 20>(() => (isMobile ? 10 : 20));
   const [selectedTrendSeason, setSelectedTrendSeason] = useState<string | null>(null);
   const [selectedFormKey, setSelectedFormKey] = useState<string | null>(null);
@@ -71,6 +81,31 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
       setGameWindow(isMobile ? 10 : 20);
     }
   }, [isMobile]);
+
+  useEffect(() => {
+    const observeWidth = (
+      el: HTMLDivElement | null,
+      setter: React.Dispatch<React.SetStateAction<number>>
+    ) => {
+      if (!el) return () => {};
+      const update = () => {
+        const w = Math.round(el.clientWidth);
+        if (w > 0) setter((prev) => (prev === w ? prev : w));
+      };
+      update();
+      if (typeof ResizeObserver === 'undefined') return () => {};
+      const ro = new ResizeObserver(update);
+      ro.observe(el);
+      return () => ro.disconnect();
+    };
+
+    const cleanupForm = observeWidth(formScrollRef.current, setFormContainerWidth);
+    const cleanupWorkload = observeWidth(workloadScrollRef.current, setWorkloadContainerWidth);
+    return () => {
+      cleanupForm();
+      cleanupWorkload();
+    };
+  }, [player.id, selectedFormMetrics.length]);
 
   useEffect(() => {
     setSelectedTrendSeason(null);
@@ -84,8 +119,10 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
   }, [gameWindow]);
 
   useEffect(() => {
-    setSelectedFormKey(null);
-  }, [gameMetric]);
+    if (selectedFormMetrics.length === 0) {
+      setSelectedFormKey(null);
+    }
+  }, [selectedFormMetrics.length]);
 
   const handleSelectGameWindow = (w: 10 | 20) => {
     hasManualWindowRef.current = true;
@@ -96,16 +133,31 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
   const gridStroke = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)';
   const axisColor = isDark ? '#94A3B8' : '#64748B';
 
-  const seasonBaseline = useMemo(() => {
-    switch (gameMetric) {
-      case 'pts':
-        return player.seasonStats.ppg;
-      case 'reb':
-        return player.seasonStats.rpg;
-      case 'ast':
-        return player.seasonStats.apg;
-    }
-  }, [gameMetric, player.seasonStats]);
+  const seasonBaselines = useMemo<Record<FormMetricKey, number>>(
+    () => ({
+      pts: player.seasonStats.ppg,
+      reb: player.seasonStats.rpg,
+      ast: player.seasonStats.apg,
+      tpm: getPlayerSeasonThreePtAvg(player),
+    }),
+    [player]
+  );
+
+  const orderedSelectedFormMetrics = useMemo<FormMetricKey[]>(
+    () => FORM_METRIC_ORDER.filter((key) => selectedFormMetrics.includes(key)),
+    [selectedFormMetrics]
+  );
+  const isSingleFormMetric = orderedSelectedFormMetrics.length === 1;
+  const isAllFormMetrics = orderedSelectedFormMetrics.length === FORM_METRIC_ORDER.length;
+  const primaryFormMetric: FormMetricKey = orderedSelectedFormMetrics[0] ?? 'pts';
+  const seasonBaseline = seasonBaselines[primaryFormMetric];
+  const combinedBaseline = useMemo(
+    () =>
+      Math.round(
+        orderedSelectedFormMetrics.reduce((sum, key) => sum + seasonBaselines[key], 0) * 10
+      ) / 10,
+    [orderedSelectedFormMetrics, seasonBaselines]
+  );
 
   const allRecentGames = useMemo(
     () => (player.last20 && player.last20.length > 0 ? player.last20 : player.last10),
@@ -123,8 +175,8 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
   );
 
   const gameChartData = useMemo(
-    () => buildHistoricalFormSeries(windowedGames, gameMetric, seasonBaseline),
-    [windowedGames, gameMetric, seasonBaseline]
+    () => buildHistoricalFormSeries(windowedGames, primaryFormMetric, seasonBaseline),
+    [windowedGames, primaryFormMetric, seasonBaseline]
   );
 
   const gameChartLookup = useMemo(() => {
@@ -179,10 +231,120 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
   const ptsBarFill = '#EA580C';
   const rebBarFill = isDark ? '#38BDF8' : '#0284C7';
   const astBarFill = isDark ? '#10B981' : '#059669';
+  const tpmBarFill = isDark ? '#A855F7' : '#7C3AED';
+  const formMetricColors: Record<FormMetricKey, string> = {
+    pts: ptsBarFill,
+    reb: rebBarFill,
+    ast: astBarFill,
+    tpm: tpmBarFill,
+  };
   const pmLineStroke = isDark ? '#CBD5E1' : '#475569';
   const b2bAccent = isDark ? '#F59E0B' : '#D97706';
+  const b2bBarBorder = isDark ? '#FACC15' : '#B45309';
   const restMutedColor = isDark ? '#64748B' : '#94A3B8';
-  const selectedMetricLabel = GAME_METRICS.find((g) => g.key === gameMetric)?.label ?? 'Stat';
+  const selectedMetricLabel = GAME_METRICS.find((g) => g.key === primaryFormMetric)?.label ?? 'Stat';
+
+  const renderWorkloadBarSegment =
+    (segment: 'pts' | 'reb' | 'ast', fillColor: string) =>
+    (shapeProps: {
+      x?: number;
+      y?: number;
+      width?: number;
+      height?: number;
+      payload?: WorkloadEvaluationPoint;
+    }) => {
+      const { x = 0, y = 0, width = 0, height = 0, payload } = shapeProps;
+      if (!payload || width <= 0 || height <= 0) {
+        return <g />;
+      }
+
+      const activeSegments: ('pts' | 'reb' | 'ast')[] = [];
+      if (payload.pts > 0) activeSegments.push('pts');
+      if (payload.reb > 0) activeSegments.push('reb');
+      if (payload.ast > 0) activeSegments.push('ast');
+
+      const isBottom = activeSegments[0] === segment;
+      const isTop = activeSegments[activeSegments.length - 1] === segment;
+      const isDimmed = Boolean(selectedWorkloadKey && payload.key !== selectedWorkloadKey);
+      const opacity = isDimmed ? 0.42 : 1;
+      const r = isTop ? Math.min(4, width / 2, height) : 0;
+
+      const fillPath = isTop
+        ? `M ${x},${y + height} L ${x},${y + r} Q ${x},${y} ${x + r},${y} L ${x + width - r},${y} Q ${x + width},${y} ${x + width},${y + r} L ${x + width},${y + height} Z`
+        : `M ${x},${y} L ${x + width},${y} L ${x + width},${y + height} L ${x},${y + height} Z`;
+
+      let b2bBorderPath: string | null = null;
+      if (payload.isBackToBack) {
+        const inset = 1;
+        const x0 = x + inset;
+        const x1 = x + width - inset;
+        const yTop = isTop ? y + inset : y;
+        const yBot = isBottom ? y + height - inset : y + height;
+        const br = isTop ? Math.min(4, (x1 - x0) / 2, Math.max(0, yBot - yTop)) : 0;
+
+        if (isTop && isBottom) {
+          b2bBorderPath = `M ${x0},${yBot} L ${x0},${yTop + br} Q ${x0},${yTop} ${x0 + br},${yTop} L ${x1 - br},${yTop} Q ${x1},${yTop} ${x1},${yTop + br} L ${x1},${yBot} Z`;
+        } else if (isTop) {
+          b2bBorderPath = `M ${x0},${yBot} L ${x0},${yTop + br} Q ${x0},${yTop} ${x0 + br},${yTop} L ${x1 - br},${yTop} Q ${x1},${yTop} ${x1},${yTop + br} L ${x1},${yBot}`;
+        } else if (isBottom) {
+          b2bBorderPath = `M ${x0},${yTop} L ${x0},${yBot} L ${x1},${yBot} L ${x1},${yTop}`;
+        } else {
+          b2bBorderPath = `M ${x0},${yTop} L ${x0},${yBot} M ${x1},${yTop} L ${x1},${yBot}`;
+        }
+      }
+
+      return (
+        <g opacity={opacity} data-workload-bar-b2b={payload.isBackToBack ? 'true' : undefined}>
+          <path d={fillPath} fill={fillColor} />
+          {b2bBorderPath && (
+            <path
+              d={b2bBorderPath}
+              fill="none"
+              stroke={b2bBarBorder}
+              strokeWidth={2}
+              strokeLinejoin="round"
+              strokeLinecap="butt"
+              data-testid={isTop ? `b2b-bar-border-${payload.key}` : undefined}
+            />
+          )}
+        </g>
+      );
+    };
+
+  const renderFormBarSegment =
+    (segment: FormMetricKey, fillColor: string) =>
+    (shapeProps: {
+      x?: number;
+      y?: number;
+      width?: number;
+      height?: number;
+      payload?: HistoricalFormPoint;
+    }) => {
+      const { x = 0, y = 0, width = 0, height = 0, payload } = shapeProps;
+      if (!payload || width <= 0 || height <= 0) {
+        return <g />;
+      }
+
+      const activeNonZero = orderedSelectedFormMetrics.filter((m) => payload[m] > 0);
+      const isTop = activeNonZero[activeNonZero.length - 1] === segment;
+      const isDimmed = Boolean(selectedFormKey && payload.key !== selectedFormKey);
+      const opacity = isDimmed ? 0.42 : 1;
+      const r = isTop ? Math.min(4, width / 2, height) : 0;
+
+      const fillPath = isTop
+        ? `M ${x},${y + height} L ${x},${y + r} Q ${x},${y} ${x + r},${y} L ${x + width - r},${y} Q ${x + width},${y} ${x + width},${y + r} L ${x + width},${y + height} Z`
+        : `M ${x},${y} L ${x + width},${y} L ${x + width},${y + height} L ${x},${y + height} Z`;
+
+      return (
+        <path
+          d={fillPath}
+          fill={fillColor}
+          opacity={opacity}
+          data-form-bar-metric={segment}
+          data-form-bar-key={payload.key}
+        />
+      );
+    };
 
   const formatSigned = (n: number, decimals = 0) => {
     const fixed = decimals > 0 ? n.toFixed(decimals) : String(Math.round(n));
@@ -190,8 +352,14 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
   };
 
   const chartLayout = useMemo(
-    () => getResponsiveChartLayout(isMobile, Math.max(gameChartData.length, workloadChartData.length)),
-    [isMobile, gameChartData.length, workloadChartData.length]
+    () =>
+      getResponsiveChartLayout(
+        isMobile,
+        Math.max(gameChartData.length, workloadChartData.length),
+        formContainerWidth,
+        workloadContainerWidth
+      ),
+    [isMobile, gameChartData.length, workloadChartData.length, formContainerWidth, workloadContainerWidth]
   );
 
   const selectedColumnTint = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.06)';
@@ -301,33 +469,33 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
             </div>
           )}
 
-          {/* Compact Overview Row: Combined Season Avg + True Shooting & PER alongside equal-sized Multi-Season Historical Trend */}
+          {/* Compact Overview Row: Combined Season Avg + True Shooting / 3PT% / FG% alongside equal-sized Multi-Season Historical Trend */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-stretch" data-testid="player-summary-strip">
-            {/* Window 1: Combined Season Avg, True Shooting & PER */}
+            {/* Window 1: Combined Season Avg + True Shooting with 3PT% & FG% below */}
             <div
               data-testid="season-avg-card"
-              className="h-[104px] rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] px-3 sm:px-3.5 py-2.5 flex flex-col justify-between"
+              className="h-[94px] sm:h-[96px] rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] px-3 sm:px-3.5 py-2 flex flex-col justify-center gap-1"
             >
               <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                <p className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap leading-none">
                   {seasonLabel} Avg
                 </p>
-                <span className="text-[10px] sm:text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500 whitespace-nowrap">
-                  {player.seasonStats.gp} GP · 3P {player.seasonStats.threePct.toFixed(1)}%
+                <span className="text-[10px] sm:text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500 whitespace-nowrap leading-none">
+                  {player.seasonStats.gp} GP
                 </span>
               </div>
 
               <div className="grid grid-cols-12 items-center gap-2">
                 {/* Season Averages: PPG / RPG / APG */}
-                <div className="col-span-7 grid grid-cols-3 gap-1.5 sm:gap-2 font-mono tabular-nums">
+                <div className="col-span-8 grid grid-cols-3 gap-1.5 sm:gap-2 font-mono tabular-nums">
                   <div className="min-w-0">
                     <p className="text-[10px] font-sans font-medium text-slate-500 dark:text-slate-400 leading-none">
                       PPG
                     </p>
-                    <p className="mt-1 text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-none">
+                    <p className="mt-1 text-lg sm:text-xl font-bold text-slate-900 dark:text-white leading-none">
                       {player.seasonStats.ppg.toFixed(1)}
                     </p>
-                    <p className="mt-1 text-[9.5px] sm:text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap leading-none">
+                    <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap leading-none">
                       Car {player.careerStats.ppg.toFixed(1)}
                     </p>
                   </div>
@@ -335,10 +503,10 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                     <p className="text-[10px] font-sans font-medium text-slate-500 dark:text-slate-400 leading-none">
                       RPG
                     </p>
-                    <p className="mt-1 text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-none">
+                    <p className="mt-1 text-lg sm:text-xl font-bold text-slate-900 dark:text-white leading-none">
                       {player.seasonStats.rpg.toFixed(1)}
                     </p>
-                    <p className="mt-1 text-[9.5px] sm:text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap leading-none">
+                    <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap leading-none">
                       Car {player.careerStats.rpg.toFixed(1)}
                     </p>
                   </div>
@@ -346,41 +514,35 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                     <p className="text-[10px] font-sans font-medium text-slate-500 dark:text-slate-400 leading-none">
                       APG
                     </p>
-                    <p className="mt-1 text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-none">
+                    <p className="mt-1 text-lg sm:text-xl font-bold text-slate-900 dark:text-white leading-none">
                       {player.seasonStats.apg.toFixed(1)}
                     </p>
-                    <p className="mt-1 text-[9.5px] sm:text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap leading-none">
+                    <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap leading-none">
                       Car {player.careerStats.apg.toFixed(1)}
                     </p>
                   </div>
                 </div>
 
-                {/* Efficiency: True Shooting & PER */}
+                {/* Efficiency: True Shooting with 3PT% and FG% underneath */}
                 <div
                   data-testid="efficiency-card"
-                  className="col-span-5 border-l border-slate-200 dark:border-white/10 pl-2.5 sm:pl-3 grid grid-cols-2 gap-1.5 sm:gap-2 font-mono tabular-nums"
+                  className="col-span-4 border-l border-slate-200 dark:border-white/10 pl-2.5 sm:pl-3 font-mono tabular-nums min-w-0"
                 >
-                  <div className="min-w-0">
-                    <p className="text-[10px] font-sans font-medium text-slate-500 dark:text-slate-400 leading-none truncate">
-                      <span className="sm:hidden">TS%</span>
-                      <span className="hidden sm:inline">True Shooting</span>
+                  <p className="text-[10px] font-sans font-medium text-slate-500 dark:text-slate-400 leading-none truncate">
+                    <span className="sm:hidden">TS%</span>
+                    <span className="hidden sm:inline">True Shooting</span>
+                  </p>
+                  <p className="mt-0.5 text-lg sm:text-xl font-bold text-slate-900 dark:text-white leading-none">
+                    {player.seasonStats.tsPct.toFixed(1)}%
+                  </p>
+                  <div className="mt-1 space-y-0.5 text-[10px] sm:text-[10.5px] font-semibold text-slate-600 dark:text-slate-300 leading-none">
+                    <p className="whitespace-nowrap">
+                      <span className="text-slate-500 dark:text-slate-400 font-medium">3PT%</span>{' '}
+                      {player.seasonStats.threePct.toFixed(1)}%
                     </p>
-                    <p className="mt-1 text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-none">
-                      {player.seasonStats.tsPct.toFixed(1)}%
-                    </p>
-                    <p className="mt-1 text-[9.5px] sm:text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap leading-none">
-                      FG {player.seasonStats.fgPct.toFixed(1)}%
-                    </p>
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-[10px] font-sans font-medium text-slate-500 dark:text-slate-400 leading-none">
-                      PER
-                    </p>
-                    <p className="mt-1 text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-none">
-                      {player.seasonStats.per.toFixed(1)}
-                    </p>
-                    <p className="mt-1 text-[9.5px] sm:text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap leading-none">
-                      USG {player.seasonStats.usgPct.toFixed(1)}%
+                    <p className="whitespace-nowrap">
+                      <span className="text-slate-500 dark:text-slate-400 font-medium">FG%</span>{' '}
+                      {player.seasonStats.fgPct.toFixed(1)}%
                     </p>
                   </div>
                 </div>
@@ -391,7 +553,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
             <section
               aria-label="Multi-Season Historical Trend"
               data-testid="multi-season-trend-card"
-              className="h-[104px] rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] px-3 sm:px-3.5 pt-1.5 pb-1 sm:py-2.5 flex flex-col justify-between gap-0.5 sm:gap-1 overflow-hidden"
+              className="h-[94px] sm:h-[96px] rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] px-3 sm:px-3.5 py-1.5 sm:py-2 flex flex-col justify-between gap-0.5 overflow-hidden"
             >
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 shrink-0">
                 <h3 className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 leading-none truncate">
@@ -408,7 +570,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                       type="button"
                       onClick={() => setTrendMetric(m)}
                       aria-pressed={trendMetric === m}
-                      className={`h-[18px] sm:h-5 px-0.5 sm:px-1.5 text-[9.5px] sm:text-[10px] font-semibold rounded transition-colors whitespace-nowrap text-center leading-none ${
+                      className={`h-[17px] sm:h-[18px] px-0.5 sm:px-1.5 text-[9px] sm:text-[9.5px] font-semibold rounded transition-colors whitespace-nowrap text-center leading-none ${
                         trendMetric === m
                           ? 'bg-[#EA580C] text-white'
                           : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -440,8 +602,8 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                       <XAxis
                         dataKey="season"
                         stroke={axisColor}
-                        fontSize={isMobile ? 8.5 : 9}
-                        height={16}
+                        fontSize={isMobile ? 8 : 8.5}
+                        height={14}
                         minTickGap={14}
                         padding={{ left: 10, right: 10 }}
                         tickLine={false}
@@ -462,10 +624,10 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                             >
                               <text
                                 x={0}
-                                y={8}
+                                y={7}
                                 textAnchor="middle"
                                 fill={isSelected ? '#EA580C' : axisColor}
-                                fontSize={isMobile ? 8.5 : 9}
+                                fontSize={isMobile ? 8 : 8.5}
                                 fontWeight={isSelected ? 700 : 500}
                               >
                                 {season}
@@ -476,9 +638,9 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                       />
                       <YAxis
                         stroke={axisColor}
-                        fontSize={isMobile ? 8.5 : 9}
+                        fontSize={isMobile ? 8 : 8.5}
                         width={28}
-                        tickCount={isMobile ? 2 : 3}
+                        tickCount={2}
                         tickLine={false}
                         axisLine={false}
                       />
@@ -540,12 +702,17 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                   Last {windowedGames.length || gameWindow} Games Historical Form
                 </h3>
                 <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
-                  Dashed line: {seasonLabel} avg ({seasonBaseline.toFixed(1)})
+                  {isSingleFormMetric
+                    ? `Dashed line: ${seasonLabel} avg (${seasonBaseline.toFixed(1)})`
+                    : selectedFormMetrics.length > 1
+                      ? formatCombinedFormAvgLabel(selectedFormMetrics, combinedBaseline)
+                      : 'Toggle any stat below to display on chart'}
                   {windowedGames.length > 0 && (
                     <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
                       {' '}
                       · L{windowedGames.length}: {windowSummary.ppg.toFixed(1)} PPG ·{' '}
-                      {windowSummary.rpg.toFixed(1)} RPG · {windowSummary.apg.toFixed(1)} APG
+                      {windowSummary.rpg.toFixed(1)} RPG · {windowSummary.apg.toFixed(1)} APG ·{' '}
+                      {windowSummary.tpm.toFixed(1)} 3PT
                       <span className="hidden sm:inline"> · {windowSummary.fgPct.toFixed(1)}% FG</span>
                     </span>
                   )}
@@ -571,22 +738,50 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                   ))}
                 </div>
 
-                <div role="group" aria-label="Recent games metric" className="flex flex-wrap gap-1">
-                  {GAME_METRICS.map((m) => (
-                    <button
-                      key={m.key}
-                      type="button"
-                      onClick={() => setGameMetric(m.key)}
-                      aria-pressed={gameMetric === m.key}
-                      className={`min-h-[36px] sm:min-h-[34px] px-2.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                        gameMetric === m.key
-                          ? 'bg-slate-900 dark:bg-white text-white dark:text-[#0B0F14]'
-                          : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
+                <div role="group" aria-label="Recent games stats" className="flex flex-wrap gap-1">
+                  {GAME_METRICS.map((m) => {
+                    const isActive = selectedFormMetrics.includes(m.key);
+                    return (
+                      <button
+                        key={m.key}
+                        type="button"
+                        onClick={() => setSelectedFormMetrics((prev) => toggleFormMetric(prev, m.key))}
+                        aria-pressed={isActive}
+                        data-testid={`form-metric-toggle-${m.key}`}
+                        className={`min-h-[34px] px-2 sm:px-2.5 text-[11px] sm:text-xs font-semibold rounded-md transition-colors whitespace-nowrap inline-flex items-center gap-1 sm:gap-1.5 ${
+                          isActive
+                            ? 'bg-slate-900 dark:bg-white text-white dark:text-[#0B0F14]'
+                            : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        <span
+                          className="inline-block w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full shrink-0"
+                          style={{
+                            backgroundColor: formMetricColors[m.key],
+                            opacity: isActive ? 1 : 0.45,
+                          }}
+                          aria-hidden="true"
+                        />
+                        {m.label}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedFormMetrics(isAllFormMetrics ? ['pts'] : [...FORM_METRIC_ORDER])
+                    }
+                    aria-pressed={isAllFormMetrics}
+                    aria-label={isAllFormMetrics ? 'Reset to Points only' : 'Toggle all 4 stats on'}
+                    data-testid="form-metric-toggle-all"
+                    className={`min-h-[34px] px-2 sm:px-2.5 text-[11px] sm:text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                      isAllFormMetrics
+                        ? 'bg-[#EA580C] text-white'
+                        : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    All
+                  </button>
                 </div>
               </div>
             </div>
@@ -595,34 +790,71 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
               <>
                 <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[10px] sm:text-[11px] font-mono text-slate-600 dark:text-slate-400">
                   <div className="flex flex-wrap items-center gap-x-3 sm:gap-x-4 gap-y-1">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span
-                        className="inline-block w-2.5 h-2.5 rounded-xs"
-                        style={{ backgroundColor: aboveBarFill }}
-                        aria-hidden="true"
-                      />
-                      <span className="text-slate-800 dark:text-slate-200 font-semibold">
-                        Above ({aboveAvgCount})
+                    {isSingleFormMetric ? (
+                      <>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span
+                            className="inline-block w-2.5 h-2.5 rounded-xs"
+                            style={{ backgroundColor: aboveBarFill }}
+                            aria-hidden="true"
+                          />
+                          <span className="text-slate-800 dark:text-slate-200 font-semibold">
+                            Above ({aboveAvgCount})
+                          </span>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span
+                            className="inline-block w-2.5 h-2.5 rounded-xs"
+                            style={{ backgroundColor: belowBarFill }}
+                            aria-hidden="true"
+                          />
+                          <span className="text-slate-800 dark:text-slate-200 font-semibold">
+                            Below ({belowAvgCount})
+                          </span>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span
+                            className="inline-block w-3.5 sm:w-4 border-t-2 border-dashed"
+                            style={{ borderColor: avgLineStroke }}
+                            aria-hidden="true"
+                          />
+                          <span>Avg ({seasonBaseline.toFixed(1)})</span>
+                        </span>
+                      </>
+                    ) : selectedFormMetrics.length > 1 ? (
+                      <>
+                        {selectedFormMetrics.map((metricKey) => {
+                          const meta = GAME_METRICS.find((g) => g.key === metricKey)!;
+                          return (
+                            <span key={metricKey} className="inline-flex items-center gap-1.5">
+                              <span
+                                className="inline-block w-2.5 h-2.5 rounded-xs"
+                                style={{ backgroundColor: formMetricColors[metricKey] }}
+                                aria-hidden="true"
+                              />
+                              <span className="text-slate-800 dark:text-slate-200 font-semibold">
+                                {isMobile ? meta.shortLabel : meta.label}
+                              </span>
+                              <span className="text-slate-500 dark:text-slate-400">
+                                ({seasonBaselines[metricKey].toFixed(1)})
+                              </span>
+                            </span>
+                          );
+                        })}
+                        <span className="inline-flex items-center gap-1.5">
+                          <span
+                            className="inline-block w-3.5 sm:w-4 border-t-2 border-dashed"
+                            style={{ borderColor: avgLineStroke }}
+                            aria-hidden="true"
+                          />
+                          <span>Avg ({combinedBaseline.toFixed(1)})</span>
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-slate-500 dark:text-slate-400">
+                        All stats hidden
                       </span>
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span
-                        className="inline-block w-2.5 h-2.5 rounded-xs"
-                        style={{ backgroundColor: belowBarFill }}
-                        aria-hidden="true"
-                      />
-                      <span className="text-slate-800 dark:text-slate-200 font-semibold">
-                        Below ({belowAvgCount})
-                      </span>
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span
-                        className="inline-block w-3.5 sm:w-4 border-t-2 border-dashed"
-                        style={{ borderColor: avgLineStroke }}
-                        aria-hidden="true"
-                      />
-                      <span>Avg ({seasonBaseline.toFixed(1)})</span>
-                    </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-2 sm:gap-3">
                     <span className="font-semibold" style={{ color: homeTickColor }}>
@@ -635,167 +867,267 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                  <span>Tap a bar to inspect</span>
-                  {isMobile && chartLayout.requiresHorizontalScroll && <span>Swipe chart ← →</span>}
-                </div>
+                {selectedFormMetrics.length > 0 ? (
+                  <>
+                    <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                      <span>Tap a bar to inspect</span>
+                      {chartLayout.formChart.requiresHorizontalScroll && <span>Swipe chart ← →</span>}
+                    </div>
 
-                <div
-                  data-testid="historical-form-chart-scroll"
-                  className={chartLayout.requiresHorizontalScroll ? 'overflow-x-auto touch-pan-x pb-1 -mx-1 px-1' : 'pb-1'}
-                >
-                  <div
-                    className="h-56 sm:h-64 w-full"
-                    style={chartLayout.minWidthPx ? { minWidth: `${chartLayout.minWidthPx}px` } : undefined}
-                  >
-                    <ResponsiveContainer width="100%" height="100%">
-                      <ComposedChart
-                        data={gameChartData}
-                        barCategoryGap={chartLayout.formChart.barCategoryGap}
-                        margin={chartLayout.formChart.margin}
+                    <div
+                      ref={formScrollRef}
+                      data-testid="historical-form-chart-scroll"
+                      className={chartLayout.formChart.requiresHorizontalScroll ? 'overflow-x-auto touch-pan-x pb-1 -mx-1 px-1' : 'pb-1'}
+                    >
+                      <div
+                        className="h-56 sm:h-64 w-full"
+                        style={
+                          chartLayout.formChart.minWidthPx
+                            ? { minWidth: `${chartLayout.formChart.minWidthPx}px` }
+                            : undefined
+                        }
                       >
-                        <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
-                        <XAxis
-                          dataKey="key"
-                          stroke={axisColor}
-                          tickLine={false}
-                          axisLine={false}
-                          interval={0}
-                          height={chartLayout.formChart.xAxisHeight}
-                          tick={(tickProps: {
-                            x?: string | number;
-                            y?: string | number;
-                            payload?: { value?: string | number };
-                          }) => {
-                            const { x = 0, y = 0, payload } = tickProps;
-                            const key = payload?.value !== undefined ? String(payload.value) : '';
-                            const pt = key ? gameChartLookup.get(key) : undefined;
-                            if (!pt) return <g />;
-                            const isSelected = pt.key === selectedFormKey;
-                            return (
-                              <g
-                                transform={`translate(${x},${y})`}
-                                role="button"
-                                tabIndex={0}
-                                aria-label={`Inspect ${pt.matchupLabel} (${pt.date})`}
-                                data-form-tick-key={pt.key}
-                                style={{ cursor: 'pointer', outline: 'none' }}
-                                onClick={() => setSelectedFormKey((prev) => toggleInspectedItem(prev, pt.key))}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter' || e.key === ' ') {
-                                    e.preventDefault();
-                                    setSelectedFormKey((prev) => toggleInspectedItem(prev, pt.key));
-                                  }
-                                }}
-                              >
-                                <rect x={-16} y={0} width={32} height={34} fill="transparent" />
-                                <text
-                                  x={0}
-                                  y={13}
-                                  textAnchor="middle"
-                                  fill={isSelected ? '#EA580C' : opponentTickColor}
-                                  fontSize={chartLayout.formChart.xTickFontSize}
-                                  fontWeight={isSelected ? 800 : 700}
-                                  fontFamily="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+                        <ResponsiveContainer width="100%" height="100%">
+                          <ComposedChart
+                            key={`form-chart-${orderedSelectedFormMetrics.join('-')}`}
+                            data={gameChartData}
+                            barCategoryGap={chartLayout.formChart.barCategoryGap}
+                            margin={chartLayout.formChart.margin}
+                          >
+                            <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
+                            <XAxis
+                              dataKey="key"
+                              stroke={axisColor}
+                              tickLine={false}
+                              axisLine={false}
+                              interval={0}
+                              height={chartLayout.formChart.xAxisHeight}
+                              tick={(tickProps: {
+                                x?: string | number;
+                                y?: string | number;
+                                payload?: { value?: string | number };
+                              }) => {
+                                const { x = 0, y = 0, payload } = tickProps;
+                                const key = payload?.value !== undefined ? String(payload.value) : '';
+                                const pt = key ? gameChartLookup.get(key) : undefined;
+                                if (!pt) return <g />;
+                                const isSelected = pt.key === selectedFormKey;
+                                return (
+                                  <g
+                                    transform={`translate(${x},${y})`}
+                                    role="button"
+                                    tabIndex={0}
+                                    aria-label={`Inspect ${pt.matchupLabel} (${pt.date})`}
+                                    data-form-tick-key={pt.key}
+                                    style={{ cursor: 'pointer', outline: 'none' }}
+                                    onClick={() => setSelectedFormKey((prev) => toggleInspectedItem(prev, pt.key))}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter' || e.key === ' ') {
+                                        e.preventDefault();
+                                        setSelectedFormKey((prev) => toggleInspectedItem(prev, pt.key));
+                                      }
+                                    }}
+                                  >
+                                    <rect x={-16} y={0} width={32} height={34} fill="transparent" />
+                                    <text
+                                      x={0}
+                                      y={13}
+                                      textAnchor="middle"
+                                      fill={isSelected ? '#EA580C' : opponentTickColor}
+                                      fontSize={chartLayout.formChart.xTickFontSize}
+                                      fontWeight={isSelected ? 800 : 700}
+                                      fontFamily="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+                                    >
+                                      {pt.opponent}
+                                    </text>
+                                    <text
+                                      x={0}
+                                      y={isMobile ? 27 : 28}
+                                      textAnchor="middle"
+                                      fill={pt.home ? homeTickColor : awayTickColor}
+                                      fontSize={chartLayout.formChart.subTickFontSize}
+                                      fontWeight={700}
+                                      fontFamily="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+                                    >
+                                      {chartLayout.formChart.compactVenueLabel
+                                        ? pt.home
+                                          ? 'H'
+                                          : 'A'
+                                        : pt.home
+                                          ? 'HOME'
+                                          : 'AWAY'}
+                                    </text>
+                                  </g>
+                                );
+                              }}
+                            />
+                            <YAxis
+                              width={chartLayout.formChart.yAxisWidth}
+                              stroke={axisColor}
+                              fontSize={chartLayout.formChart.axisFontSize}
+                              tickLine={false}
+                              axisLine={false}
+                            />
+                            {isSingleFormMetric ? (
+                              <>
+                                <Bar
+                                  dataKey="value"
+                                  name={selectedMetricLabel}
+                                  radius={[4, 4, 0, 0]}
+                                  barSize={chartLayout.formChart.barSize}
+                                  maxBarSize={chartLayout.formChart.maxBarSize}
+                                  isAnimationActive={false}
+                                  cursor="pointer"
+                                  onClick={(_barData, index) => {
+                                    const pt = typeof index === 'number' ? gameChartData[index] : undefined;
+                                    if (pt) {
+                                      setSelectedFormKey((prev) => toggleInspectedItem(prev, pt.key));
+                                    }
+                                  }}
+                                  background={(bgProps: {
+                                    x?: number;
+                                    y?: number;
+                                    width?: number;
+                                    height?: number;
+                                    index?: number;
+                                  }) => {
+                                    const { x = 0, y = 0, width = 0, height = 0, index } = bgProps;
+                                    const pt = typeof index === 'number' ? gameChartData[index] : undefined;
+                                    if (!pt) return <g />;
+                                    const isSelected = pt.key === selectedFormKey;
+                                    return (
+                                      <rect
+                                        x={x}
+                                        y={y}
+                                        width={width}
+                                        height={height}
+                                        rx={4}
+                                        fill={isSelected ? selectedColumnTint : 'transparent'}
+                                        style={{ cursor: 'pointer' }}
+                                        onClick={() => setSelectedFormKey((prev) => toggleInspectedItem(prev, pt.key))}
+                                      />
+                                    );
+                                  }}
                                 >
-                                  {pt.opponent}
-                                </text>
-                                <text
-                                  x={0}
-                                  y={isMobile ? 27 : 28}
-                                  textAnchor="middle"
-                                  fill={pt.home ? homeTickColor : awayTickColor}
-                                  fontSize={chartLayout.formChart.subTickFontSize}
-                                  fontWeight={700}
-                                  fontFamily="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
-                                >
-                                  {chartLayout.formChart.compactVenueLabel
-                                    ? pt.home
-                                      ? 'H'
-                                      : 'A'
-                                    : pt.home
-                                      ? 'HOME'
-                                      : 'AWAY'}
-                                </text>
-                              </g>
-                            );
-                          }}
-                        />
-                        <YAxis
-                          width={chartLayout.formChart.yAxisWidth}
-                          stroke={axisColor}
-                          fontSize={chartLayout.formChart.axisFontSize}
-                          tickLine={false}
-                          axisLine={false}
-                        />
-                        <Bar
-                          dataKey="value"
-                          name={selectedMetricLabel}
-                          radius={[4, 4, 0, 0]}
-                          maxBarSize={chartLayout.formChart.maxBarSize}
-                          isAnimationActive={false}
-                          cursor="pointer"
-                          onClick={(_barData, index) => {
-                            const pt = typeof index === 'number' ? gameChartData[index] : undefined;
-                            if (pt) {
-                              setSelectedFormKey((prev) => toggleInspectedItem(prev, pt.key));
-                            }
-                          }}
-                          background={(bgProps: {
-                            x?: number;
-                            y?: number;
-                            width?: number;
-                            height?: number;
-                            index?: number;
-                          }) => {
-                            const { x = 0, y = 0, width = 0, height = 0, index } = bgProps;
-                            const pt = typeof index === 'number' ? gameChartData[index] : undefined;
-                            if (!pt) return <g />;
-                            const isSelected = pt.key === selectedFormKey;
-                            return (
-                              <rect
-                                x={x}
-                                y={y}
-                                width={width}
-                                height={height}
-                                rx={4}
-                                fill={isSelected ? selectedColumnTint : 'transparent'}
-                                style={{ cursor: 'pointer' }}
-                                onClick={() => setSelectedFormKey((prev) => toggleInspectedItem(prev, pt.key))}
-                              />
-                            );
-                          }}
-                        >
-                          {gameChartData.map((entry) => {
-                            const isSelected = entry.key === selectedFormKey;
-                            return (
-                              <Cell
-                                key={entry.key}
-                                fill={entry.isAboveAvg ? aboveBarFill : belowBarFill}
-                                fillOpacity={selectedFormKey && !isSelected ? 0.42 : 1}
-                                stroke={isSelected ? selectedBarStroke : 'none'}
-                                strokeWidth={isSelected ? 1.75 : 0}
-                              />
-                            );
-                          })}
-                        </Bar>
-                        <ReferenceLine
-                          y={seasonBaseline}
-                          stroke={avgLineStroke}
-                          strokeDasharray="4 4"
-                          strokeWidth={1.75}
-                        />
-                      </ComposedChart>
-                    </ResponsiveContainer>
+                                  {gameChartData.map((entry) => {
+                                    const isSelected = entry.key === selectedFormKey;
+                                    return (
+                                      <Cell
+                                        key={entry.key}
+                                        fill={entry.isAboveAvg ? aboveBarFill : belowBarFill}
+                                        fillOpacity={selectedFormKey && !isSelected ? 0.42 : 1}
+                                        stroke={isSelected ? selectedBarStroke : 'none'}
+                                        strokeWidth={isSelected ? 1.75 : 0}
+                                      />
+                                    );
+                                  })}
+                                </Bar>
+                                <ReferenceLine
+                                  y={seasonBaseline}
+                                  stroke={avgLineStroke}
+                                  strokeDasharray="4 4"
+                                  strokeWidth={1.75}
+                                />
+                              </>
+                            ) : (
+                              <>
+                                {orderedSelectedFormMetrics.map((metricKey, metricIdx) => {
+                                  const meta = GAME_METRICS.find((g) => g.key === metricKey)!;
+                                  return (
+                                    <Bar
+                                      key={metricKey}
+                                      dataKey={metricKey}
+                                      stackId="form"
+                                      name={meta.label}
+                                      fill={formMetricColors[metricKey]}
+                                      barSize={chartLayout.formChart.barSize}
+                                      maxBarSize={chartLayout.formChart.maxBarSize}
+                                      isAnimationActive={false}
+                                      cursor="pointer"
+                                      shape={renderFormBarSegment(metricKey, formMetricColors[metricKey])}
+                                      onClick={(_barData, index) => {
+                                        const pt = typeof index === 'number' ? gameChartData[index] : undefined;
+                                        if (pt) {
+                                          setSelectedFormKey((prev) => toggleInspectedItem(prev, pt.key));
+                                        }
+                                      }}
+                                      background={
+                                        metricIdx === 0
+                                          ? (bgProps: {
+                                              x?: number;
+                                              y?: number;
+                                              width?: number;
+                                              height?: number;
+                                              index?: number;
+                                            }) => {
+                                              const { x = 0, y = 0, width = 0, height = 0, index } = bgProps;
+                                              const pt = typeof index === 'number' ? gameChartData[index] : undefined;
+                                              if (!pt) return <g />;
+                                              const isSelected = pt.key === selectedFormKey;
+                                              return (
+                                                <rect
+                                                  x={x}
+                                                  y={y}
+                                                  width={width}
+                                                  height={height}
+                                                  rx={4}
+                                                  fill={isSelected ? selectedColumnTint : 'transparent'}
+                                                  style={{ cursor: 'pointer' }}
+                                                  onClick={() => setSelectedFormKey((prev) => toggleInspectedItem(prev, pt.key))}
+                                                />
+                                              );
+                                            }
+                                          : undefined
+                                      }
+                                    />
+                                  );
+                                })}
+                                <ReferenceLine
+                                  y={combinedBaseline}
+                                  stroke={avgLineStroke}
+                                  strokeDasharray="4 4"
+                                  strokeWidth={1.75}
+                                />
+                              </>
+                            )}
+                          </ComposedChart>
+                        </ResponsiveContainer>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div
+                    data-testid="historical-form-empty-selection"
+                    className="h-44 sm:h-52 rounded-lg border border-dashed border-slate-200 dark:border-white/10 flex flex-col items-center justify-center gap-2.5 px-4 text-center"
+                  >
+                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+                      All stats are turned off. Select any stat above to plot it.
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedFormMetrics(['pts'])}
+                        className="px-3 py-1.5 text-xs font-semibold rounded-md bg-slate-900 dark:bg-white text-white dark:text-[#0B0F14]"
+                      >
+                        Show Points
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedFormMetrics([...FORM_METRIC_ORDER])}
+                        className="px-3 py-1.5 text-xs font-semibold rounded-md bg-[#EA580C] text-white"
+                      >
+                        Show All 4 Stats
+                      </button>
+                    </div>
                   </div>
-                </div>
+                )}
 
-                {inspectedFormPoint && (
+                {inspectedFormPoint && selectedFormMetrics.length > 0 && (
                   <CenteredChartInspector
                     testId="historical-form-inspector"
                     ariaLabel={`${inspectedFormPoint.matchupLabel} historical form details`}
                     closeLabel="Close historical form inspector"
-                    maxWidthClass="w-[min(90vw,280px)]"
+                    maxWidthClass="w-[min(90vw,300px)]"
                     onClose={() => setSelectedFormKey(null)}
                   >
                     <div className="pr-7 flex items-center justify-between gap-2">
@@ -812,21 +1144,101 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                     <p className="mt-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
                       {inspectedFormPoint.date} · {inspectedFormPoint.result} {inspectedFormPoint.score}
                     </p>
-                    <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-white/10 flex items-baseline justify-between gap-3 font-mono tabular-nums">
-                      <span className="text-base font-bold text-slate-900 dark:text-white">
-                        {inspectedFormPoint.value} {selectedMetricLabel}
-                      </span>
-                      <span
-                        className="font-semibold whitespace-nowrap"
-                        style={{ color: inspectedFormPoint.isAboveAvg ? aboveBarFill : belowBarFill }}
-                      >
-                        {inspectedFormPoint.deltaFromAvg >= 0 ? '+' : ''}
-                        {inspectedFormPoint.deltaFromAvg.toFixed(1)}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                      {seasonLabel} Avg: {inspectedFormPoint.baseline.toFixed(1)}
-                    </p>
+                    {isSingleFormMetric ? (
+                      <>
+                        <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-white/10 flex items-baseline justify-between gap-3 font-mono tabular-nums">
+                          <span className="text-base font-bold text-slate-900 dark:text-white">
+                            {inspectedFormPoint.value} {selectedMetricLabel}
+                            {primaryFormMetric === 'tpm' && (
+                              <span className="ml-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                                ({inspectedFormPoint.tpm}-{inspectedFormPoint.tpa})
+                              </span>
+                            )}
+                          </span>
+                          <span
+                            className="font-semibold whitespace-nowrap"
+                            style={{ color: inspectedFormPoint.isAboveAvg ? aboveBarFill : belowBarFill }}
+                          >
+                            {inspectedFormPoint.deltaFromAvg >= 0 ? '+' : ''}
+                            {inspectedFormPoint.deltaFromAvg.toFixed(1)}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                          {seasonLabel} Avg: {inspectedFormPoint.baseline.toFixed(1)}
+                        </p>
+                      </>
+                    ) : (
+                      <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-white/10 space-y-1.5 font-mono tabular-nums text-xs">
+                        {selectedFormMetrics.map((metricKey) => {
+                          const meta = GAME_METRICS.find((g) => g.key === metricKey)!;
+                          const val = inspectedFormPoint[metricKey];
+                          const base = seasonBaselines[metricKey];
+                          const delta = Math.round((val - base) * 10) / 10;
+                          const above = val >= base;
+                          return (
+                            <div key={metricKey} className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300 font-sans font-medium">
+                                <span
+                                  className="inline-block w-2 h-2 rounded-full"
+                                  style={{ backgroundColor: formMetricColors[metricKey] }}
+                                  aria-hidden="true"
+                                />
+                                {meta.label}
+                              </span>
+                              <div className="flex items-baseline gap-2">
+                                <span className="font-bold text-slate-900 dark:text-white">
+                                  {val}
+                                  {metricKey === 'tpm' && (
+                                    <span className="ml-1 text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                                      ({inspectedFormPoint.tpm}-{inspectedFormPoint.tpa})
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                                  avg {base.toFixed(1)}
+                                </span>
+                                <span
+                                  className="font-semibold min-w-[36px] text-right"
+                                  style={{ color: above ? aboveBarFill : belowBarFill }}
+                                >
+                                  {delta >= 0 ? '+' : ''}
+                                  {delta.toFixed(1)}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                        {(() => {
+                          const totalVal = selectedFormMetrics.reduce(
+                            (sum, key) => sum + inspectedFormPoint[key],
+                            0
+                          );
+                          const totalDelta = Math.round((totalVal - combinedBaseline) * 10) / 10;
+                          return (
+                            <div className="pt-1.5 mt-1 border-t border-slate-100 dark:border-white/10 flex items-center justify-between gap-2">
+                              <span className="font-sans font-semibold text-slate-900 dark:text-white">
+                                Combined Total
+                              </span>
+                              <div className="flex items-baseline gap-2">
+                                <span className="font-bold text-slate-900 dark:text-white">
+                                  {totalVal}
+                                </span>
+                                <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                                  avg {combinedBaseline.toFixed(1)}
+                                </span>
+                                <span
+                                  className="font-semibold min-w-[36px] text-right"
+                                  style={{ color: totalVal >= combinedBaseline ? aboveBarFill : belowBarFill }}
+                                >
+                                  {totalDelta >= 0 ? '+' : ''}
+                                  {totalDelta.toFixed(1)}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    )}
                   </CenteredChartInspector>
                 )}
 
@@ -969,7 +1381,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                     </div>
                     {b2bSplits.b2b ? (
                       <>
-                        <div className="mt-1.5 grid grid-cols-3 gap-2 font-mono tabular-nums">
+                        <div className="mt-1.5 grid grid-cols-4 gap-2 font-mono tabular-nums">
                           <div>
                             <p className="text-base font-bold text-slate-900 dark:text-white leading-tight">
                               {b2bSplits.b2b.ppg.toFixed(1)}
@@ -987,6 +1399,12 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                               {b2bSplits.b2b.apg.toFixed(1)}
                             </p>
                             <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">APG</p>
+                          </div>
+                          <div>
+                            <p className="text-base font-bold text-slate-900 dark:text-white leading-tight">
+                              {b2bSplits.b2b.tpm.toFixed(1)}
+                            </p>
+                            <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">3PT</p>
                           </div>
                         </div>
                         <p className="mt-1.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
@@ -1033,7 +1451,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                     </div>
                     {b2bSplits.rested ? (
                       <>
-                        <div className="mt-1.5 grid grid-cols-3 gap-2 font-mono tabular-nums">
+                        <div className="mt-1.5 grid grid-cols-4 gap-2 font-mono tabular-nums">
                           <div>
                             <p className="text-base font-bold text-slate-900 dark:text-white leading-tight">
                               {b2bSplits.rested.ppg.toFixed(1)}
@@ -1051,6 +1469,12 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                               {b2bSplits.rested.apg.toFixed(1)}
                             </p>
                             <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">APG</p>
+                          </div>
+                          <div>
+                            <p className="text-base font-bold text-slate-900 dark:text-white leading-tight">
+                              {b2bSplits.rested.tpm.toFixed(1)}
+                            </p>
+                            <p className="text-[10px] font-sans text-slate-500 dark:text-slate-400">3PT</p>
                           </div>
                         </div>
                         <p className="mt-1.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
@@ -1117,8 +1541,8 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <span
-                        className="inline-block w-2.5 h-2.5 rounded-full border-2"
-                        style={{ borderColor: b2bAccent, backgroundColor: b2bAccent }}
+                        className="inline-block w-2.5 h-2.5 rounded-xs border-2"
+                        style={{ borderColor: b2bBarBorder, backgroundColor: 'transparent' }}
                         aria-hidden="true"
                       />
                       <span className="font-semibold" style={{ color: b2bAccent }}>
@@ -1133,17 +1557,22 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
 
                 <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
                   <span>{isMobile ? 'Tap a bar · L: PRA · R: +/-' : 'Tap a bar to inspect game workload & rest'}</span>
-                  {isMobile && chartLayout.requiresHorizontalScroll && <span>Swipe chart ← →</span>}
+                  {chartLayout.workloadChart.requiresHorizontalScroll && <span>Swipe chart ← →</span>}
                 </div>
 
                 {/* Dual-Axis ComposedChart: Stacked PTS/REB/AST Bars + +/- Line + Minutes Below Opponent */}
                 <div
+                  ref={workloadScrollRef}
                   data-testid="workload-chart-scroll"
-                  className={chartLayout.requiresHorizontalScroll ? 'overflow-x-auto touch-pan-x pb-1 -mx-1 px-1' : 'pb-1'}
+                  className={chartLayout.workloadChart.requiresHorizontalScroll ? 'overflow-x-auto touch-pan-x pb-1 -mx-1 px-1' : 'pb-1'}
                 >
                   <div
                     className="h-64 sm:h-80 w-full"
-                    style={chartLayout.minWidthPx ? { minWidth: `${chartLayout.minWidthPx}px` } : undefined}
+                    style={
+                      chartLayout.workloadChart.minWidthPx
+                        ? { minWidth: `${chartLayout.workloadChart.minWidthPx}px` }
+                        : undefined
+                    }
                   >
                     <ResponsiveContainer width="100%" height="100%">
                       <ComposedChart
@@ -1255,9 +1684,11 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                           stackId="box"
                           name="Points"
                           fill={ptsBarFill}
+                          barSize={chartLayout.workloadChart.barSize}
                           maxBarSize={chartLayout.workloadChart.maxBarSize}
                           isAnimationActive={false}
                           cursor="pointer"
+                          shape={renderWorkloadBarSegment('pts', ptsBarFill)}
                           onClick={(_barData, index) => {
                             const pt = typeof index === 'number' ? workloadChartData[index] : undefined;
                             if (pt) {
@@ -1288,64 +1719,43 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                               />
                             );
                           }}
-                        >
-                          {workloadChartData.map((entry) => (
-                            <Cell
-                              key={`pts-${entry.key}`}
-                              fill={ptsBarFill}
-                              fillOpacity={selectedWorkloadKey && entry.key !== selectedWorkloadKey ? 0.42 : 1}
-                            />
-                          ))}
-                        </Bar>
+                        />
                         <Bar
                           yAxisId="left"
                           dataKey="reb"
                           stackId="box"
                           name="Rebounds"
                           fill={rebBarFill}
+                          barSize={chartLayout.workloadChart.barSize}
                           maxBarSize={chartLayout.workloadChart.maxBarSize}
                           isAnimationActive={false}
                           cursor="pointer"
+                          shape={renderWorkloadBarSegment('reb', rebBarFill)}
                           onClick={(_barData, index) => {
                             const pt = typeof index === 'number' ? workloadChartData[index] : undefined;
                             if (pt) {
                               setSelectedWorkloadKey((prev) => toggleInspectedItem(prev, pt.key));
                             }
                           }}
-                        >
-                          {workloadChartData.map((entry) => (
-                            <Cell
-                              key={`reb-${entry.key}`}
-                              fill={rebBarFill}
-                              fillOpacity={selectedWorkloadKey && entry.key !== selectedWorkloadKey ? 0.42 : 1}
-                            />
-                          ))}
-                        </Bar>
+                        />
                         <Bar
                           yAxisId="left"
                           dataKey="ast"
                           stackId="box"
                           name="Assists"
                           fill={astBarFill}
-                          radius={[4, 4, 0, 0]}
+                          barSize={chartLayout.workloadChart.barSize}
                           maxBarSize={chartLayout.workloadChart.maxBarSize}
                           isAnimationActive={false}
                           cursor="pointer"
+                          shape={renderWorkloadBarSegment('ast', astBarFill)}
                           onClick={(_barData, index) => {
                             const pt = typeof index === 'number' ? workloadChartData[index] : undefined;
                             if (pt) {
                               setSelectedWorkloadKey((prev) => toggleInspectedItem(prev, pt.key));
                             }
                           }}
-                        >
-                          {workloadChartData.map((entry) => (
-                            <Cell
-                              key={`ast-${entry.key}`}
-                              fill={astBarFill}
-                              fillOpacity={selectedWorkloadKey && entry.key !== selectedWorkloadKey ? 0.42 : 1}
-                            />
-                          ))}
-                        </Bar>
+                        />
                         <Line
                           yAxisId="right"
                           type="monotone"
@@ -1458,6 +1868,11 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                         style={{ color: inspectedWorkloadPoint.plusMinus >= 0 ? aboveBarFill : belowBarFill }}
                       >
                         {formatSigned(inspectedWorkloadPoint.plusMinus)}
+                      </span>
+
+                      <span className="text-slate-500 dark:text-slate-400">3PT Made</span>
+                      <span className="text-right font-bold text-slate-900 dark:text-white">
+                        {inspectedWorkloadPoint.tpm}-{inspectedWorkloadPoint.tpa}
                       </span>
 
                       <span className="text-slate-500 dark:text-slate-400">Minutes</span>
