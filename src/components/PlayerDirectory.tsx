@@ -589,7 +589,7 @@ export const PlayerDirectory: React.FC<PlayerDirectoryProps> = ({
                         <div className="inline-flex items-center justify-end gap-1.5">
                           <button
                             type="button"
-                            aria-label={`Compare ${player.name}`}
+                            aria-label={`Open matchup for ${player.name}`}
                             onClick={() => onAddToCompare(player.id)}
                             className={`min-h-[36px] px-2.5 text-xs font-medium rounded-md border transition-colors inline-flex items-center gap-1 whitespace-nowrap ${
                               isCompared
@@ -598,7 +598,7 @@ export const PlayerDirectory: React.FC<PlayerDirectoryProps> = ({
                             }`}
                           >
                             <GitCompare className="w-3.5 h-3.5" aria-hidden="true" />
-                            {isCompared ? 'Comparing' : 'Compare'}
+                            {isCompared ? 'In Matchup' : 'Matchup'}
                           </button>
                           <button
                             type="button"
@@ -728,7 +728,7 @@ export const PlayerDirectory: React.FC<PlayerDirectoryProps> = ({
                       onClick={() => onAddToCompare(player.id)}
                       className="flex-1 min-h-[44px] text-xs font-semibold rounded-lg border border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200"
                     >
-                      Compare
+                      Matchup
                     </button>
                   </div>
                 </div>

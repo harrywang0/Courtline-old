@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { Activity, Bell, GitCompare, Moon, Sun, Users, X } from 'lucide-react';
 import { INITIAL_ALERTS, INITIAL_LIVE_GAMES, NBA_PLAYERS } from './data/nbaPlayers';
@@ -17,6 +17,7 @@ import {
   syncCloudUserPreferences,
 } from './firebase/preferencesService';
 import type {
+  GameBoxScorePayload,
   GameBoxScorePlayer,
   GameLogEntry,
   LiveGame,
@@ -36,7 +37,19 @@ import {
   sanitizeId,
   shouldTriggerNotification,
 } from './utils/nbaAnalytics';
-import { resolveTabNavigation } from './utils/navigationState';
+import {
+  getNavigationViewKey,
+  getSavedViewScrollPosition,
+  mergeIncomingRosterWithSelection,
+  normalizePlayerLookupName,
+  resetViewScrollPosition,
+  resolveMatchupFocusPlayer,
+  resolveTabNavigation,
+  saveViewScrollPosition,
+  toggleLockedLiveGame,
+  type LiveBoxTeamTab,
+  type LiveGameLockState,
+} from './utils/navigationState';
 import {
   getNotificationPermission,
   requestNotificationPermission,
@@ -87,10 +100,20 @@ export default function App() {
 
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
   const [returnTab, setReturnTab] = useState<ActiveTab>('live');
+  const [liveGameLock, setLiveGameLock] = useState<LiveGameLockState>({
+    expandedGameId: null,
+    boxTeamTab: 'all',
+  });
+  const [liveBoxScoreMap, setLiveBoxScoreMap] = useState<Record<string, GameBoxScorePayload>>({});
   const [lastSelectedPlayerId, setLastSelectedPlayerId] = useState<string>(
     NBA_PLAYERS[0]?.id ?? 'nikola-jokic'
   );
+  const [lastSelectedPlayerMeta, setLastSelectedPlayerMeta] = useState<{
+    espnId: string | null;
+    name: string | null;
+  }>({ espnId: null, name: NBA_PLAYERS[0]?.name ?? null });
   const [hasUserSelectedPlayer, setHasUserSelectedPlayer] = useState(false);
+  const [keepPlayerOpenOnPlayersTab, setKeepPlayerOpenOnPlayersTab] = useState(false);
   const [teamMatchups, setTeamMatchups] = useState<Record<string, NextTeamMatchup | null>>({});
   const [loadingMatchupTeam, setLoadingMatchupTeam] = useState<string | null>(null);
   const [pushPermission, setPushPermission] = useState<PushPermissionState>(() =>
@@ -106,6 +129,110 @@ export default function App() {
   playersRef.current = players;
   const prefsRef = useRef(preferences);
   prefsRef.current = preferences;
+  const hasUserSelectedPlayerRef = useRef(hasUserSelectedPlayer);
+  hasUserSelectedPlayerRef.current = hasUserSelectedPlayer;
+  const selectedPlayerIdRef = useRef(selectedPlayerId);
+  selectedPlayerIdRef.current = selectedPlayerId;
+  const lastSelectedPlayerIdRef = useRef(lastSelectedPlayerId);
+  lastSelectedPlayerIdRef.current = lastSelectedPlayerId;
+  const lastSelectedPlayerMetaRef = useRef(lastSelectedPlayerMeta);
+  lastSelectedPlayerMetaRef.current = lastSelectedPlayerMeta;
+  const previousViewKeyRef = useRef<string | null>(null);
+  const scrollPositionsRef = useRef<Record<string, number>>({});
+  const isRestoringScrollRef = useRef(false);
+  const restoreRafRef = useRef<number | null>(null);
+
+  // Resolve the active focus player (always the exact player the user selected)
+  const focusPlayer = useMemo(
+    () =>
+      resolveMatchupFocusPlayer(players, {
+        selectedPlayerId,
+        lastSelectedPlayerId,
+        lastSelectedEspnId: lastSelectedPlayerMeta.espnId,
+        lastSelectedName: lastSelectedPlayerMeta.name,
+      }),
+    [players, selectedPlayerId, lastSelectedPlayerId, lastSelectedPlayerMeta]
+  );
+
+  const currentViewKey = getNavigationViewKey({
+    activeTab,
+    selectedPlayerId,
+    focusPlayerId: focusPlayer?.id ?? lastSelectedPlayerId,
+  });
+  const currentViewKeyRef = useRef(currentViewKey);
+  currentViewKeyRef.current = currentViewKey;
+
+  const prepareViewTransition = useCallback(
+    (nextViewKey: string, options?: { resetTarget?: boolean }) => {
+      const prevKey = currentViewKeyRef.current;
+      scrollPositionsRef.current = saveViewScrollPosition(
+        scrollPositionsRef.current,
+        prevKey,
+        window.scrollY
+      );
+      if (options?.resetTarget) {
+        scrollPositionsRef.current = resetViewScrollPosition(
+          scrollPositionsRef.current,
+          nextViewKey
+        );
+      }
+      if (nextViewKey !== prevKey) {
+        isRestoringScrollRef.current = true;
+      }
+    },
+    []
+  );
+
+  // Track the active tab/view's live scroll offset so it is preserved before any DOM unmount
+  useEffect(() => {
+    const onScroll = () => {
+      if (isRestoringScrollRef.current) return;
+      scrollPositionsRef.current = saveViewScrollPosition(
+        scrollPositionsRef.current,
+        currentViewKeyRef.current,
+        window.scrollY
+      );
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  // Restore each tab/view's saved scroll position synchronously before paint (defaulting to 0)
+  useLayoutEffect(() => {
+    if (previousViewKeyRef.current !== null && previousViewKeyRef.current !== currentViewKey) {
+      const targetY = getSavedViewScrollPosition(scrollPositionsRef.current, currentViewKey);
+      const applyScroll = () => {
+        window.scrollTo({ top: targetY, left: 0, behavior: 'instant' as ScrollBehavior });
+        if (Math.abs(document.documentElement.scrollTop - targetY) > 1 && targetY === 0) {
+          document.documentElement.scrollTop = 0;
+          document.body.scrollTop = 0;
+        }
+      };
+
+      isRestoringScrollRef.current = true;
+      applyScroll();
+
+      if (restoreRafRef.current !== null) {
+        window.cancelAnimationFrame(restoreRafRef.current);
+      }
+      restoreRafRef.current = window.requestAnimationFrame(() => {
+        if (targetY > 0 && Math.abs(window.scrollY - targetY) > 2) {
+          applyScroll();
+        }
+        isRestoringScrollRef.current = false;
+        restoreRafRef.current = null;
+      });
+    }
+    previousViewKeyRef.current = currentViewKey;
+  }, [currentViewKey]);
+
+  useEffect(() => {
+    return () => {
+      if (restoreRafRef.current !== null) {
+        window.cancelAnimationFrame(restoreRafRef.current);
+      }
+    };
+  }, []);
 
   const isDark = preferences.theme === 'dark';
 
@@ -197,33 +324,48 @@ export default function App() {
       if (data.source === 'espn' && Array.isArray(data.players) && data.players.length > 0) {
         setRosterSource('espn');
         if (data.season) setSeasonLabel(data.season);
-        setPlayers((prev) => {
-          const prevDetailsMap = new Map<string, NBAPlayer>();
-          for (const p of prev) {
-            if (p.detailsLoaded) prevDetailsMap.set(p.id, p);
+
+        const activeId = selectedPlayerIdRef.current ?? lastSelectedPlayerIdRef.current;
+        const { players: mergedPlayers, remappedPlayerId } = mergeIncomingRosterWithSelection(
+          playersRef.current,
+          data.players,
+          {
+            activePlayerId: hasUserSelectedPlayerRef.current ? activeId : null,
+            activeEspnId: hasUserSelectedPlayerRef.current
+              ? lastSelectedPlayerMetaRef.current.espnId
+              : null,
+            activeName: hasUserSelectedPlayerRef.current
+              ? lastSelectedPlayerMetaRef.current.name
+              : null,
+          },
+          (incoming, loaded) => ({
+            ...incoming,
+            detailsLoaded: true,
+            history: loaded.history,
+            careerStats: loaded.careerStats,
+            careerPointsTotal: loaded.careerPointsTotal,
+            careerHighPts: loaded.careerHighPts,
+            last20: loaded.last20,
+            last10: loaded.last10,
+          })
+        );
+
+        setPlayers(mergedPlayers);
+
+        if (hasUserSelectedPlayerRef.current && remappedPlayerId) {
+          if (selectedPlayerIdRef.current && selectedPlayerIdRef.current !== remappedPlayerId) {
+            setSelectedPlayerId(remappedPlayerId);
           }
-          return data.players!.map((incoming) => {
-            const loaded = prevDetailsMap.get(incoming.id);
-            if (!loaded) return incoming;
-            return {
-              ...incoming,
-              detailsLoaded: true,
-              history: loaded.history,
-              careerStats: loaded.careerStats,
-              careerPointsTotal: loaded.careerPointsTotal,
-              careerHighPts: loaded.careerHighPts,
-              last20: loaded.last20,
-              last10: loaded.last10,
-            };
+          if (lastSelectedPlayerIdRef.current !== remappedPlayerId) {
+            setLastSelectedPlayerId(remappedPlayerId);
+          }
+        } else if (!hasUserSelectedPlayerRef.current && mergedPlayers[0]?.id) {
+          setLastSelectedPlayerId(mergedPlayers[0].id);
+          setLastSelectedPlayerMeta({
+            espnId: mergedPlayers[0].espnId ?? null,
+            name: mergedPlayers[0].name,
           });
-        });
-        // If user hasn't picked a specific player yet, default lastSelectedPlayerId to the #1 ESPN player
-        setHasUserSelectedPlayer((alreadyPicked) => {
-          if (!alreadyPicked && data.players![0]?.id) {
-            setLastSelectedPlayerId(data.players![0].id);
-          }
-          return alreadyPicked;
-        });
+        }
       }
     } catch {
       // Fallback cached roster remains seamlessly active
@@ -344,13 +486,7 @@ export default function App() {
     }
   }, [selectedPlayerId, rosterSource, loadPlayerDetails]);
 
-  // Resolve the active focus player (always the last player selected)
-  const focusPlayer = useMemo(
-    () => players.find((p) => p.id === lastSelectedPlayerId) ?? players[0] ?? null,
-    [players, lastSelectedPlayerId]
-  );
-
-  // Hydrate focus player's multi-season history & game logs when visiting Compare tab
+  // Hydrate focus player's multi-season history & game logs when visiting Matchup tab
   useEffect(() => {
     if (activeTab === 'compare' && rosterSource === 'espn' && focusPlayer) {
       void loadPlayerDetails(focusPlayer.id);
@@ -442,42 +578,96 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, [isLiveRunning, espnSourceActive, dispatchMilestoneAlert]);
 
+  const recordSelectedPlayerIdentity = useCallback(
+    (playerId: string, fallbackMeta?: { espnId?: string | null; name?: string | null }) => {
+      const matched = playersRef.current.find((p) => p.id === playerId);
+      setLastSelectedPlayerId(playerId);
+      setLastSelectedPlayerMeta({
+        espnId: matched?.espnId ?? fallbackMeta?.espnId ?? null,
+        name: matched?.name ?? fallbackMeta?.name ?? null,
+      });
+      setHasUserSelectedPlayer(true);
+    },
+    []
+  );
+
   const handleSelectPlayerModal = useCallback(
-    (playerId: string) => {
+    (playerId: string, fallbackMeta?: { espnId?: string | null; name?: string | null }) => {
+      const nextKey = getNavigationViewKey({ activeTab: 'players', selectedPlayerId: playerId });
+      prepareViewTransition(nextKey, { resetTarget: true });
       setReturnTab(activeTab);
       setActiveTab('players');
       setSelectedPlayerId(playerId);
-      setLastSelectedPlayerId(playerId);
-      setHasUserSelectedPlayer(true);
-      window.scrollTo({ top: 0, behavior: 'auto' });
+      recordSelectedPlayerIdentity(playerId, fallbackMeta);
+      setKeepPlayerOpenOnPlayersTab(true);
     },
-    [activeTab]
+    [activeTab, prepareViewTransition, recordSelectedPlayerIdentity]
   );
 
   const handleClosePlayerDetail = useCallback(() => {
+    const nextKey = getNavigationViewKey({
+      activeTab: returnTab,
+      selectedPlayerId: null,
+      focusPlayerId: focusPlayer?.id ?? lastSelectedPlayerId,
+    });
+    prepareViewTransition(nextKey);
     setSelectedPlayerId(null);
     setActiveTab(returnTab);
-  }, [returnTab]);
+    if (returnTab === 'players') {
+      setKeepPlayerOpenOnPlayersTab(false);
+    }
+  }, [returnTab, focusPlayer?.id, lastSelectedPlayerId, prepareViewTransition]);
 
   const handleNavigateTab = useCallback(
     (tab: ActiveTab) => {
+      const resolvedSelectedId = focusPlayer?.id ?? lastSelectedPlayerId;
       const next = resolveTabNavigation(
         {
           activeTab,
           selectedPlayerId,
-          lastSelectedPlayerId,
+          lastSelectedPlayerId: resolvedSelectedId,
           hasUserSelectedPlayer,
+          keepPlayerOpenOnPlayersTab,
         },
         tab
       );
+      const nextKey = getNavigationViewKey({
+        ...next,
+        focusPlayerId: resolvedSelectedId,
+      });
+      prepareViewTransition(nextKey);
+      if (activeTab === 'players' && selectedPlayerId && tab === 'players') {
+        setKeepPlayerOpenOnPlayersTab(false);
+      }
       setSelectedPlayerId(next.selectedPlayerId);
       setActiveTab(next.activeTab);
-      if (next.selectedPlayerId) {
-        window.scrollTo({ top: 0, behavior: 'auto' });
-      }
     },
-    [activeTab, selectedPlayerId, lastSelectedPlayerId, hasUserSelectedPlayer]
+    [
+      activeTab,
+      selectedPlayerId,
+      focusPlayer?.id,
+      lastSelectedPlayerId,
+      hasUserSelectedPlayer,
+      keepPlayerOpenOnPlayersTab,
+      prepareViewTransition,
+    ]
   );
+
+  const handleToggleExpandedLiveGame = useCallback((gameId: string) => {
+    setLiveGameLock((prev) => toggleLockedLiveGame(prev, gameId));
+  }, []);
+
+  const handleClearExpandedLiveGame = useCallback(() => {
+    setLiveGameLock({ expandedGameId: null, boxTeamTab: 'all' });
+  }, []);
+
+  const handleChangeLiveBoxTeamTab = useCallback((tab: LiveBoxTeamTab) => {
+    setLiveGameLock((prev) => ({ ...prev, boxTeamTab: tab }));
+  }, []);
+
+  const handleCacheLiveBoxScore = useCallback((eventId: string, payload: GameBoxScorePayload) => {
+    setLiveBoxScoreMap((prev) => ({ ...prev, [eventId]: payload }));
+  }, []);
 
   // Allow pressing Escape to return from the inline player detail screen to the previous tab
   useEffect(() => {
@@ -493,11 +683,15 @@ export default function App() {
 
   const handleOpenBoxScorePlayer = useCallback(
     (boxPlayer: GameBoxScorePlayer) => {
+      const normalizedBoxName = normalizePlayerLookupName(boxPlayer.name);
       const existing = playersRef.current.find(
-        (p) => p.espnId === boxPlayer.espnId || p.id === boxPlayer.playerId
+        (p) =>
+          (boxPlayer.espnId && p.espnId === boxPlayer.espnId) ||
+          p.id === boxPlayer.playerId ||
+          (normalizedBoxName.length > 0 && normalizePlayerLookupName(p.name) === normalizedBoxName)
       );
       if (existing) {
-        handleSelectPlayerModal(existing.id);
+        handleSelectPlayerModal(existing.id, { espnId: existing.espnId, name: existing.name });
         return;
       }
       // If a brand-new call-up/two-way player isn't in byathlete yet, add a lightweight entry and hydrate via ESPN
@@ -562,7 +756,7 @@ export default function App() {
         last20: [],
       };
       setPlayers((prev) => [...prev, synthetic]);
-      handleSelectPlayerModal(synthetic.id);
+      handleSelectPlayerModal(synthetic.id, { espnId: synthetic.espnId, name: synthetic.name });
     },
     [seasonLabel, handleSelectPlayerModal]
   );
@@ -599,26 +793,48 @@ export default function App() {
     [user, scheduleCloudSync]
   );
 
-  const handleAddToCompare = useCallback((playerId: string) => {
-    setLastSelectedPlayerId(playerId);
-    setHasUserSelectedPlayer(true);
-    setSelectedPlayerId(null);
-    setActiveTab('compare');
-  }, []);
-
-  const handleComparePlayers = useCallback((ids: string[]) => {
-    if (ids.length >= 1) {
-      setLastSelectedPlayerId(ids[0]);
-      setHasUserSelectedPlayer(true);
+  const handleAddToCompare = useCallback(
+    (playerId: string) => {
+      const nextKey = getNavigationViewKey({
+        activeTab: 'compare',
+        selectedPlayerId: null,
+        focusPlayerId: playerId,
+      });
+      prepareViewTransition(nextKey);
+      recordSelectedPlayerIdentity(playerId);
+      setKeepPlayerOpenOnPlayersTab(true);
       setSelectedPlayerId(null);
       setActiveTab('compare');
-    }
-  }, []);
+    },
+    [prepareViewTransition, recordSelectedPlayerIdentity]
+  );
 
-  const handleSelectCompareFocusPlayer = useCallback((playerId: string) => {
-    setLastSelectedPlayerId(playerId);
-    setHasUserSelectedPlayer(true);
-  }, []);
+  const handleComparePlayers = useCallback(
+    (ids: string[]) => {
+      if (ids.length >= 1) {
+        const targetId = ids[0];
+        const nextKey = getNavigationViewKey({
+          activeTab: 'compare',
+          selectedPlayerId: null,
+          focusPlayerId: targetId,
+        });
+        prepareViewTransition(nextKey);
+        recordSelectedPlayerIdentity(targetId);
+        setKeepPlayerOpenOnPlayersTab(true);
+        setSelectedPlayerId(null);
+        setActiveTab('compare');
+      }
+    },
+    [prepareViewTransition, recordSelectedPlayerIdentity]
+  );
+
+  const handleSelectCompareFocusPlayer = useCallback(
+    (playerId: string) => {
+      recordSelectedPlayerIdentity(playerId);
+      setKeepPlayerOpenOnPlayersTab(true);
+    },
+    [recordSelectedPlayerIdentity]
+  );
 
   const handleSaveComparison = useCallback(
     (name: string, playerIds: string[], statScope: StatScope) => {
@@ -868,6 +1084,14 @@ export default function App() {
               isSyncingEspn={isSyncingEspn}
               espnSourceActive={espnSourceActive}
               favoritePlayerIds={preferences.favoritePlayerIds}
+              expandedGameId={liveGameLock.expandedGameId}
+              boxTeamTab={liveGameLock.boxTeamTab}
+              boxScoreMap={liveBoxScoreMap}
+              selectedPlayerId={hasUserSelectedPlayer ? focusPlayer?.id ?? null : null}
+              onToggleExpandedGame={handleToggleExpandedLiveGame}
+              onClearExpandedGame={handleClearExpandedLiveGame}
+              onChangeBoxTeamTab={handleChangeLiveBoxTeamTab}
+              onCacheBoxScore={handleCacheLiveBoxScore}
               onToggleLiveFeed={() => setIsLiveRunning((v) => !v)}
               onRefreshScoreboard={() => {
                 void fetchLiveScoreboard();

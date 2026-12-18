@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, ChevronDown, ChevronUp, Pause, Play, RefreshCw, Star } from 'lucide-react';
 import { NBA_TEAMS } from '../data/nbaTeams';
 import type {
@@ -17,6 +17,14 @@ interface LiveGameCenterProps {
   isSyncingEspn: boolean;
   espnSourceActive: boolean;
   favoritePlayerIds: string[];
+  expandedGameId: string | null;
+  boxTeamTab: 'all' | 'away' | 'home';
+  boxScoreMap: Record<string, GameBoxScorePayload>;
+  selectedPlayerId?: string | null;
+  onToggleExpandedGame: (gameId: string) => void;
+  onClearExpandedGame: () => void;
+  onChangeBoxTeamTab: (tab: 'all' | 'away' | 'home') => void;
+  onCacheBoxScore: (eventId: string, payload: GameBoxScorePayload) => void;
   onToggleLiveFeed: () => void;
   onRefreshScoreboard: () => void;
   onSelectPlayer: (player: NBAPlayer) => void;
@@ -33,6 +41,14 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
   isSyncingEspn,
   espnSourceActive,
   favoritePlayerIds,
+  expandedGameId,
+  boxTeamTab,
+  boxScoreMap,
+  selectedPlayerId = null,
+  onToggleExpandedGame,
+  onClearExpandedGame,
+  onChangeBoxTeamTab,
+  onCacheBoxScore,
   onToggleLiveFeed,
   onRefreshScoreboard,
   onSelectPlayer,
@@ -40,34 +56,28 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
   onToggleFavorite,
   onComparePlayers,
 }) => {
-  const [expandedGameId, setExpandedGameId] = useState<string | null>(null);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
-  const [boxScoreMap, setBoxScoreMap] = useState<Record<string, GameBoxScorePayload>>({});
   const [loadingBoxId, setLoadingBoxId] = useState<string | null>(null);
-  const [boxTeamTab, setBoxTeamTab] = useState<'all' | 'away' | 'home'>('all');
+  const boxScoreMapRef = useRef(boxScoreMap);
+  boxScoreMapRef.current = boxScoreMap;
 
   // Clear expanded selection only if a previously expanded game is no longer on the slate
   useEffect(() => {
-    if (expandedGameId && !games.some((g) => g.id === expandedGameId)) {
-      setExpandedGameId(null);
+    if (expandedGameId && games.length > 0 && !games.some((g) => g.id === expandedGameId)) {
+      onClearExpandedGame();
     }
-  }, [games, expandedGameId]);
+  }, [games, expandedGameId, onClearExpandedGame]);
 
   const activeGame = useMemo(
     () => (expandedGameId ? games.find((g) => g.id === expandedGameId) ?? null : null),
     [games, expandedGameId]
   );
 
-  // Reset team tab when expanding a different game
-  useEffect(() => {
-    setBoxTeamTab('all');
-  }, [activeGame?.id]);
-
   // Fetch real ESPN game box score on demand for the currently expanded live/final ESPN game
   useEffect(() => {
     const eventId = activeGame?.espnEventId;
     if (!activeGame || !eventId || activeGame.status === 'scheduled') return;
-    if (boxScoreMap[eventId] && activeGame.status === 'final') return;
+    if (boxScoreMapRef.current[eventId] && activeGame.status === 'final') return;
 
     let cancelled = false;
     setLoadingBoxId(eventId);
@@ -75,7 +85,7 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error('Boxscore fetch failed'))))
       .then((data: GameBoxScorePayload) => {
         if (!cancelled && data.source === 'espn') {
-          setBoxScoreMap((prev) => ({ ...prev, [eventId]: data }));
+          onCacheBoxScore(eventId, data);
         }
       })
       .catch(() => {
@@ -88,7 +98,7 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [activeGame?.id, activeGame?.espnEventId, activeGame?.status, activeGame?.awayScore, activeGame?.homeScore]);
+  }, [activeGame?.id, activeGame?.espnEventId, activeGame?.status, activeGame?.awayScore, activeGame?.homeScore, onCacheBoxScore]);
 
   const liveGamesCount = useMemo(
     () => games.filter((g) => g.status === 'live').length,
@@ -123,7 +133,7 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
   const scoringLeader = livePlayers[0] ?? topSeasonScorers[0];
 
   const handleToggleGame = (gameId: string) => {
-    setExpandedGameId((prev) => (prev === gameId ? null : gameId));
+    onToggleExpandedGame(gameId);
   };
 
   return (
@@ -335,12 +345,21 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
                   .map((bp) => players.find((p) => p.espnId === bp.espnId || p.id === bp.playerId)?.id)
                   .filter((id): id is string => Boolean(id));
                 if (matchedIds.length >= 2) {
-                  onComparePlayers(matchedIds.slice(0, 2));
+                  const ordered =
+                    selectedPlayerId && matchedIds.includes(selectedPlayerId)
+                      ? [selectedPlayerId, ...matchedIds.filter((id) => id !== selectedPlayerId)]
+                      : matchedIds;
+                  onComparePlayers(ordered.slice(0, 2));
                   return;
                 }
               }
               if (fallbackRosterPlayers.length >= 2) {
-                onComparePlayers(fallbackRosterPlayers.slice(0, 2).map((p) => p.id));
+                const ids = fallbackRosterPlayers.map((p) => p.id);
+                const ordered =
+                  selectedPlayerId && ids.includes(selectedPlayerId)
+                    ? [selectedPlayerId, ...ids.filter((id) => id !== selectedPlayerId)]
+                    : ids;
+                onComparePlayers(ordered.slice(0, 2));
               }
             };
 
@@ -553,7 +572,7 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
                                 <button
                                   key={tab.id}
                                   type="button"
-                                  onClick={() => setBoxTeamTab(tab.id)}
+                                  onClick={() => onChangeBoxTeamTab(tab.id)}
                                   aria-pressed={boxTeamTab === tab.id}
                                   className={`min-h-[34px] px-2.5 text-xs font-semibold rounded-md transition-colors ${
                                     boxTeamTab === tab.id

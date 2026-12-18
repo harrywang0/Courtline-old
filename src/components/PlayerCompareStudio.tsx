@@ -319,7 +319,7 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
   const handleLoadPreset = (preset: SavedComparisonPreset) => {
     const firstId = preset.playerIds[0];
     const secondId = preset.playerIds[1];
-    if (firstId) {
+    if (firstId && players.some((p) => p.id === firstId)) {
       onSelectFocusPlayer(firstId);
     }
     if (secondId?.startsWith('team-')) {
