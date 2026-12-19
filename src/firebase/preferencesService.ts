@@ -10,7 +10,6 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
-  where,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from './firebase';
@@ -60,6 +59,55 @@ export const DEFAULT_SAVED_COMPARISONS: SavedComparisonPreset[] = [
     updatedAt: 'Yesterday',
   },
 ];
+
+// Firestore rules only allow new comparison docs in slots c0..c19, which caps each user at 20.
+export const MAX_CLOUD_COMPARISONS = 20;
+const SLOT_ID = /^c([0-9]|1[0-9])$/;
+const DEFAULT_COMPARISON_IDS = new Set(DEFAULT_SAVED_COMPARISONS.map((c) => c.id));
+
+export function isSlotId(id: string): boolean {
+  return SLOT_ID.test(id);
+}
+
+export function isDefaultComparisonId(id: string): boolean {
+  return DEFAULT_COMPARISON_IDS.has(id);
+}
+
+/** First unused slot id (c0..c19), or null when all 20 are taken. */
+export function pickFreeSlotId(usedIds: Iterable<string>): string | null {
+  const used = new Set(usedIds);
+  for (let i = 0; i < MAX_CLOUD_COMPARISONS; i += 1) {
+    const id = `c${i}`;
+    if (!used.has(id)) return id;
+  }
+  return null;
+}
+
+// Per-account sync bookkeeping so failed writes are retried instead of silently lost.
+const comparisonsDirtyKey = (uid: string) => `courtline_comparisons_dirty_${uid}`;
+const comparisonsSyncedKey = (uid: string) => `courtline_comparisons_synced_${uid}`;
+
+function readFlag(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeFlag(key: string, on: boolean): void {
+  try {
+    if (on) localStorage.setItem(key, '1');
+    else localStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors in private browsing
+  }
+}
+
+/** Call when a cloud write for comparisons failed; the next sign-in will push local state up. */
+export function markComparisonsDirty(uid: string): void {
+  writeFlag(comparisonsDirtyKey(uid), true);
+}
 
 export function loadLocalPreferences(): UserPreferencesState {
   try {
@@ -197,11 +245,12 @@ export async function syncCloudUserPreferences(
 export async function loadCloudComparisons(user: User): Promise<SavedComparisonPreset[]> {
   const path = `users/${user.uid}/comparisons`;
   try {
+    // The path already scopes this to the user (see firestore.rules), and a single-field
+    // orderBy needs no composite index.
     const q = query(
       collection(db, 'users', user.uid, 'comparisons'),
-      where('ownerId', '==', user.uid),
       orderBy('updatedAt', 'desc'),
-      limit(20)
+      limit(MAX_CLOUD_COMPARISONS)
     );
     const snap = await getDocs(q);
     return snap.docs.map((d) => {
@@ -262,4 +311,67 @@ export async function deleteCloudComparison(user: User, comparisonId: string): P
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+function sameComparison(a: SavedComparisonPreset, b: SavedComparisonPreset): boolean {
+  return (
+    a.id === b.id &&
+    a.name === b.name &&
+    a.statScope === b.statScope &&
+    a.playerIds.length === b.playerIds.length &&
+    a.playerIds.every((id, i) => id === b.playerIds[i])
+  );
+}
+
+/**
+ * Bring local and cloud comparisons into agreement on sign-in and return the list to display.
+ *
+ * - Normal case: the cloud is the source of truth, including when it is empty (so items deleted on
+ *   another device do not come back).
+ * - Local wins when an earlier cloud write failed (dirty flag): local state is pushed up and any
+ *   cloud docs missing locally are removed.
+ * - First sign-in on this device: cloud and local presets are merged, nothing is dropped.
+ * Local presets with legacy ids are moved into free slots, since rules only allow c0..c19.
+ * Throws on any cloud error, leaving the flags untouched so the next sign-in retries.
+ */
+export async function reconcileCloudComparisons(
+  user: User,
+  local: SavedComparisonPreset[]
+): Promise<SavedComparisonPreset[]> {
+  const cloud = await loadCloudComparisons(user);
+  const dirty = readFlag(comparisonsDirtyKey(user.uid));
+  const firstSync = !readFlag(comparisonsSyncedKey(user.uid));
+
+  if (!dirty && !firstSync) return cloud;
+
+  const localPresets = local.filter((c) => !isDefaultComparisonId(c.id) && c.playerIds.length >= 2);
+  const base = dirty ? [] : cloud;
+  const candidates = dirty
+    ? localPresets
+    : localPresets.filter((l) => !cloud.some((c) => sameComparison(c, l)));
+
+  const reserved = new Set(base.map((c) => c.id));
+  const toUpload: SavedComparisonPreset[] = [];
+  for (const preset of candidates) {
+    if (base.length + toUpload.length >= MAX_CLOUD_COMPARISONS) break;
+    // Keep an existing slot id when it is free; otherwise take the next free slot.
+    const id = isSlotId(preset.id) && !reserved.has(preset.id) ? preset.id : pickFreeSlotId(reserved);
+    if (!id) break;
+    reserved.add(id);
+    toUpload.push({ ...preset, id });
+  }
+
+  for (const preset of toUpload) {
+    await saveCloudComparison(user, preset);
+  }
+  if (dirty) {
+    const keep = new Set(toUpload.map((p) => p.id));
+    for (const stale of cloud) {
+      if (!keep.has(stale.id)) await deleteCloudComparison(user, stale.id);
+    }
+  }
+
+  writeFlag(comparisonsDirtyKey(user.uid), false);
+  writeFlag(comparisonsSyncedKey(user.uid), true);
+  return loadCloudComparisons(user);
 }

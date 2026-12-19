@@ -144,84 +144,6 @@
         "createdAt",
         "updatedAt"
       ]
-    },
-    "SavedAlert": {
-      "title": "SavedAlert",
-      "description": "Recorded NBA game event or player milestone alert in the user's alert history.",
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string",
-          "description": "Alert document ID.",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "ownerId": {
-          "type": "string",
-          "description": "Owner Firebase Auth UID.",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "playerId": {
-          "type": "string",
-          "description": "Associated NBA player ID or game identifier.",
-          "minLength": 1,
-          "maxLength": 64,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "playerName": {
-          "type": "string",
-          "description": "Player or matchup label for the milestone.",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "eventType": {
-          "type": "string",
-          "description": "Category of milestone or live game event.",
-          "enum": [
-            "close_game",
-            "overtime",
-            "triple_double",
-            "forty_point",
-            "milestone",
-            "game_final"
-          ]
-        },
-        "title": {
-          "type": "string",
-          "description": "Short alert headline.",
-          "minLength": 1,
-          "maxLength": 120
-        },
-        "detail": {
-          "type": "string",
-          "description": "Detailed stat line or game situation context.",
-          "minLength": 1,
-          "maxLength": 240
-        },
-        "read": {
-          "type": "boolean",
-          "description": "Whether the user has acknowledged the alert."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server creation timestamp."
-        }
-      },
-      "required": [
-        "id",
-        "ownerId",
-        "playerId",
-        "playerName",
-        "eventType",
-        "title",
-        "detail",
-        "read",
-        "createdAt"
-      ]
     }
   },
   "firestore": {
@@ -232,10 +154,6 @@
     "/users/{userId}/comparisons/{comparisonId}": {
       "schema": { "$ref": "#/entities/SavedComparison" },
       "description": "Custom 2-to-4 player comparisons saved by the authenticated user."
-    },
-    "/users/{userId}/alertHistory/{alertId}": {
-      "schema": { "$ref": "#/entities/SavedAlert" },
-      "description": "User's saved game event and player milestone alert log."
     }
   }
 }

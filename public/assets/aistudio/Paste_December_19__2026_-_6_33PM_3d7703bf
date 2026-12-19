@@ -1,0 +1,827 @@
+diff -ruN a/firebase.json b/firebase.json
+--- a/firebase.json	1970-01-01 00:00:00.000000000 +0000
++++ b/firebase.json	2026-12-19 22:46:36.359528450 +0000
+@@ -0,0 +1,9 @@
++{
++  "firestore": [
++    {
++      "database": "ai-studio-6ac1247d-3ee3-4b54-9558-491e822696e2",
++      "rules": "firestore.rules",
++      "indexes": "firestore.indexes.json"
++    }
++  ]
++}
+diff -ruN a/firestore.indexes.json b/firestore.indexes.json
+--- a/firestore.indexes.json	1970-01-01 00:00:00.000000000 +0000
++++ b/firestore.indexes.json	2026-12-19 22:46:36.359537126 +0000
+@@ -0,0 +1,4 @@
++{
++  "indexes": [],
++  "fieldOverrides": []
++}
+diff -ruN a/firestore.rules b/firestore.rules
+--- a/firestore.rules	2026-12-19 22:46:36.355683214 +0000
++++ b/firestore.rules	2026-12-19 22:46:36.358318857 +0000
+@@ -23,6 +23,11 @@
+       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+     }
+ 
++    // Hard cap: a user can only ever hold 20 comparisons because new docs must use slot ids c0..c19.
++    function isValidComparisonSlot(id) {
++      return id is string && id.matches('^c([0-9]|1[0-9])$');
++    }
++
+     function incoming() {
+       return request.resource.data;
+     }
+@@ -39,21 +44,47 @@
+       return val is string && (val == 'season' || val == 'career' || val == 'last20' || val == 'last10' || val == 'live');
+     }
+ 
+-    function isValidEventType(val) {
+-      return val is string && (
+-        val == 'close_game' ||
+-        val == 'overtime' ||
+-        val == 'triple_double' ||
+-        val == 'forty_point' ||
+-        val == 'milestone' ||
+-        val == 'game_final'
+-      );
++    // True when index i is past the end of the list, or holds a 1-64 char string.
++    // `||` short-circuits, so an out-of-range index is never read.
++    function isValidPlayerKeyAt(listVal, i) {
++      return listVal.size() <= i ||
++        (listVal[i] is string && listVal[i].size() >= 1 && listVal[i].size() <= 64);
+     }
+ 
++    // Rules have no loops, so every slot up to the 30-item cap is checked explicitly.
+     function isValidFavoritePlayerList(listVal) {
+       return listVal is list &&
+         listVal.size() <= 30 &&
+-        (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() >= 1 && listVal[0].size() <= 64));
++        isValidPlayerKeyAt(listVal, 0) &&
++        isValidPlayerKeyAt(listVal, 1) &&
++        isValidPlayerKeyAt(listVal, 2) &&
++        isValidPlayerKeyAt(listVal, 3) &&
++        isValidPlayerKeyAt(listVal, 4) &&
++        isValidPlayerKeyAt(listVal, 5) &&
++        isValidPlayerKeyAt(listVal, 6) &&
++        isValidPlayerKeyAt(listVal, 7) &&
++        isValidPlayerKeyAt(listVal, 8) &&
++        isValidPlayerKeyAt(listVal, 9) &&
++        isValidPlayerKeyAt(listVal, 10) &&
++        isValidPlayerKeyAt(listVal, 11) &&
++        isValidPlayerKeyAt(listVal, 12) &&
++        isValidPlayerKeyAt(listVal, 13) &&
++        isValidPlayerKeyAt(listVal, 14) &&
++        isValidPlayerKeyAt(listVal, 15) &&
++        isValidPlayerKeyAt(listVal, 16) &&
++        isValidPlayerKeyAt(listVal, 17) &&
++        isValidPlayerKeyAt(listVal, 18) &&
++        isValidPlayerKeyAt(listVal, 19) &&
++        isValidPlayerKeyAt(listVal, 20) &&
++        isValidPlayerKeyAt(listVal, 21) &&
++        isValidPlayerKeyAt(listVal, 22) &&
++        isValidPlayerKeyAt(listVal, 23) &&
++        isValidPlayerKeyAt(listVal, 24) &&
++        isValidPlayerKeyAt(listVal, 25) &&
++        isValidPlayerKeyAt(listVal, 26) &&
++        isValidPlayerKeyAt(listVal, 27) &&
++        isValidPlayerKeyAt(listVal, 28) &&
++        isValidPlayerKeyAt(listVal, 29);
+     }
+ 
+     function isValidComparisonPlayerList(listVal) {
+@@ -156,53 +187,6 @@
+         data.updatedAt is timestamp;
+     }
+ 
+-    // Validation Blueprint: SavedAlert
+-    function isValidSavedAlert(data, userId, alertId) {
+-      return data.keys().hasAll([
+-          'id',
+-          'ownerId',
+-          'playerId',
+-          'playerName',
+-          'eventType',
+-          'title',
+-          'detail',
+-          'read',
+-          'createdAt'
+-        ]) &&
+-        data.keys().hasOnly([
+-          'id',
+-          'ownerId',
+-          'playerId',
+-          'playerName',
+-          'eventType',
+-          'title',
+-          'detail',
+-          'read',
+-          'createdAt'
+-        ]) &&
+-        isValidId(data.id) &&
+-        data.id == alertId &&
+-        isValidId(data.ownerId) &&
+-        data.ownerId == userId &&
+-        data.ownerId == request.auth.uid &&
+-        data.playerId is string &&
+-        data.playerId.size() >= 1 &&
+-        data.playerId.size() <= 64 &&
+-        data.playerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+-        data.playerName is string &&
+-        data.playerName.size() >= 1 &&
+-        data.playerName.size() <= 80 &&
+-        isValidEventType(data.eventType) &&
+-        data.title is string &&
+-        data.title.size() >= 1 &&
+-        data.title.size() <= 120 &&
+-        data.detail is string &&
+-        data.detail.size() >= 1 &&
+-        data.detail.size() <= 240 &&
+-        data.read is bool &&
+-        data.createdAt is timestamp;
+-    }
+-
+     function parentUserExists(userId) {
+       return exists(/databases/$(database)/documents/users/$(userId));
+     }
+@@ -272,15 +256,15 @@
+           parentUserExists(userId) &&
+           existing().ownerId == request.auth.uid;
+ 
++        // The path already scopes this to the signed-in user's own subcollection.
+         allow list: if isOwner(userId) &&
+           isValidId(userId) &&
+-          parentUserExists(userId) &&
+-          resource.data.ownerId == request.auth.uid;
++          parentUserExists(userId);
+ 
+         allow create: if isVerified() &&
+           isOwner(userId) &&
+           isValidId(userId) &&
+-          isValidId(comparisonId) &&
++          isValidComparisonSlot(comparisonId) &&
+           isValidSavedComparison(incoming(), userId, comparisonId) &&
+           incoming().createdAt == request.time &&
+           incoming().updatedAt == request.time &&
+@@ -310,52 +294,6 @@
+           parentUserExists(userId) &&
+           existing().ownerId == request.auth.uid;
+       }
+-
+-      // Collection 3: /users/{userId}/alertHistory/{alertId}
+-      match /alertHistory/{alertId} {
+-        allow get: if isOwner(userId) &&
+-          isValidId(userId) &&
+-          isValidId(alertId) &&
+-          parentUserExists(userId) &&
+-          existing().ownerId == request.auth.uid;
+-
+-        allow list: if isOwner(userId) &&
+-          isValidId(userId) &&
+-          parentUserExists(userId) &&
+-          resource.data.ownerId == request.auth.uid;
+-
+-        allow create: if isVerified() &&
+-          isOwner(userId) &&
+-          isValidId(userId) &&
+-          isValidId(alertId) &&
+-          isValidSavedAlert(incoming(), userId, alertId) &&
+-          incoming().createdAt == request.time &&
+-          parentUserExists(userId);
+-
+-        allow update: if isVerified() &&
+-          isOwner(userId) &&
+-          isValidId(userId) &&
+-          isValidId(alertId) &&
+-          isValidSavedAlert(incoming(), userId, alertId) &&
+-          incoming().id == existing().id &&
+-          incoming().ownerId == existing().ownerId &&
+-          incoming().playerId == existing().playerId &&
+-          incoming().playerName == existing().playerName &&
+-          incoming().eventType == existing().eventType &&
+-          incoming().title == existing().title &&
+-          incoming().detail == existing().detail &&
+-          incoming().createdAt == existing().createdAt &&
+-          parentUserExists(userId) &&
+-          // Action: Mark alert as read/unread
+-          incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+-
+-        allow delete: if isVerified() &&
+-          isOwner(userId) &&
+-          isValidId(userId) &&
+-          isValidId(alertId) &&
+-          parentUserExists(userId) &&
+-          existing().ownerId == request.auth.uid;
+-      }
+     }
+   }
+ }
+diff -ruN a/firestore.rules.test.ts b/firestore.rules.test.ts
+--- a/firestore.rules.test.ts	2026-12-19 22:46:36.355695317 +0000
++++ b/firestore.rules.test.ts	2026-12-19 22:46:36.358334052 +0000
+@@ -16,8 +16,10 @@
+ 
+ const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+ const TEAM_PATTERN = /^[A-Z]{0,5}$/;
++const SLOT_PATTERN = /^c([0-9]|1[0-9])$/;
++const isPlayerKey = (v: unknown) => typeof v === 'string' && v.length >= 1 && v.length <= 64;
+ const VALID_THEMES = new Set(['dark', 'light']);
+-const VALID_SCOPES = new Set(['season', 'career', 'last10', 'live']);
++const VALID_SCOPES = new Set(['season', 'career', 'last20', 'last10', 'live']);
+ 
+ interface AuthContext {
+   uid: string;
+@@ -42,6 +44,7 @@
+   if (!VALID_SCOPES.has(String(data.defaultStatScope))) return false;
+   if (typeof data.favoriteTeam !== 'string' || !TEAM_PATTERN.test(data.favoriteTeam)) return false;
+   if (!Array.isArray(data.favoritePlayerIds) || data.favoritePlayerIds.length > 30) return false;
++  if (!data.favoritePlayerIds.every(isPlayerKey)) return false;
+   if (data.createdAt !== serverTime || data.updatedAt !== serverTime) return false;
+   return true;
+ }
+@@ -56,7 +59,7 @@
+ ): boolean {
+   if (!auth || !auth.emailVerified || auth.uid !== userId) return false;
+   if (!parentExists) return false;
+-  if (!ID_PATTERN.test(userId) || !ID_PATTERN.test(comparisonId) || comparisonId.length > 128) return false;
++  if (!ID_PATTERN.test(userId) || !SLOT_PATTERN.test(comparisonId)) return false;
+   const required = blueprint.entities.SavedComparison.required as string[];
+   const keys = Object.keys(data);
+   if (!required.every((k) => keys.includes(k))) return false;
+@@ -76,9 +79,11 @@
+   assert.match(rulesContent, /request\.auth\.token\.email_verified == true/);
+   assert.match(rulesContent, /match \/users\/\{userId\}/);
+   assert.match(rulesContent, /match \/comparisons\/\{comparisonId\}/);
+-  assert.match(rulesContent, /match \/alertHistory\/\{alertId\}/);
++  assert.doesNotMatch(rulesContent, /alertHistory/, 'unused alertHistory rules were removed');
++  assert.match(rulesContent, /isValidComparisonSlot\(comparisonId\)/);
++  assert.equal((rulesContent.match(/isValidPlayerKeyAt\(listVal, \d+\)/g) ?? []).length, 30);
+   assert.match(rulesContent, /allow list: if false;/);
+-  assert.match(rulesContent, /resource\.data\.ownerId == request\.auth\.uid/);
++  assert.match(rulesContent, /existing\(\)\.ownerId == request\.auth\.uid/);
+ });
+ 
+ test('Dirty Dozen adversarial payloads are rejected', () => {
+@@ -120,8 +125,8 @@
+     simulateComparisonCreate(
+       { uid: 'user-1', emailVerified: true },
+       'user-1',
+-      'cmp-1',
+-      { id: 'cmp-1', ownerId: 'user-2', name: 'MVP Race', playerIds: ['nikola-jokic', 'shai-gilgeous-alexander'], statScope: 'season', createdAt: now, updatedAt: now },
++      'c0',
++      { id: 'c0', ownerId: 'user-2', name: 'MVP Race', playerIds: ['nikola-jokic', 'shai-gilgeous-alexander'], statScope: 'season', createdAt: now, updatedAt: now },
+       true,
+       now
+     ),
+@@ -133,8 +138,8 @@
+     simulateComparisonCreate(
+       { uid: 'user-1', emailVerified: true },
+       'user-1',
+-      'cmp-1',
+-      { id: 'cmp-1', ownerId: 'user-1', name: 'MVP Race', playerIds: ['nikola-jokic', 'shai-gilgeous-alexander'], statScope: 'season', createdAt: now, updatedAt: now },
++      'c0',
++      { id: 'c0', ownerId: 'user-1', name: 'MVP Race', playerIds: ['nikola-jokic', 'shai-gilgeous-alexander'], statScope: 'season', createdAt: now, updatedAt: now },
+       false,
+       now
+     ),
+@@ -170,8 +175,8 @@
+     simulateComparisonCreate(
+       { uid: 'user-1', emailVerified: true },
+       'user-1',
+-      'cmp-2',
+-      { id: 'cmp-2', ownerId: 'user-1', name: 'Poison', playerIds: ['nikola-jokic', 'shai-gilgeous-alexander', 999], statScope: 'season', createdAt: now, updatedAt: now },
++      'c1',
++      { id: 'c1', ownerId: 'user-1', name: 'Poison', playerIds: ['nikola-jokic', 'shai-gilgeous-alexander', 999], statScope: 'season', createdAt: now, updatedAt: now },
+       true,
+       now
+     ),
+@@ -184,6 +189,27 @@
+     false
+   );
+ 
++  // 8b. Element type/size poisoning deep in favoritePlayerIds (previously only element 0 was checked)
++  for (const poisoned of [[...Array(5).fill('p'), 42], [...Array(29).fill('p'), 'x'.repeat(65)], ['ok', '']]) {
++    assert.equal(
++      simulateUserPrefsCreate({ uid: 'user-1', emailVerified: true }, 'user-1', { ...basePrefs, favoritePlayerIds: poisoned }, now),
++      false
++    );
++  }
++
++  // 8c. Per-user cap: comparisons can only be created in slots c0..c19
++  const validComparison = (id: string) => ({
++    id, ownerId: 'user-1', name: 'Slot test', playerIds: ['nikola-jokic', 'shai-gilgeous-alexander'],
++    statScope: 'last20', createdAt: now, updatedAt: now,
++  });
++  const create = (id: string) =>
++    simulateComparisonCreate({ uid: 'user-1', emailVerified: true }, 'user-1', id, validComparison(id), true, now);
++  assert.equal(create('c0'), true);
++  assert.equal(create('c19'), true);
++  assert.equal(create('c20'), false);
++  assert.equal(create('c01'), false);
++  assert.equal(create('legacy-name-lk3j2'), false);
++
+   // 11. Invalid enum value poisoning
+   assert.equal(
+     simulateUserPrefsCreate({ uid: 'user-1', emailVerified: true }, 'user-1', { ...basePrefs, theme: 'neon' }, now),
+diff -ruN a/security_spec.md b/security_spec.md
+--- a/security_spec.md	2026-12-19 22:46:36.355954261 +0000
++++ b/security_spec.md	2026-12-19 22:46:36.358587785 +0000
+@@ -2,11 +2,11 @@
+ 
+ ## 1. Data Invariants
+ 
+-1. **Strict Owner Isolation**: Every document under `/users/{userId}`, `/users/{userId}/comparisons/{comparisonId}`, and `/users/{userId}/alertHistory/{alertId}` is readable and writable exclusively by the verified authenticated user whose `request.auth.uid == userId`.
+-2. **Master Gate Parent Check**: Subcollection records (`comparisons`, `alertHistory`) cannot be created or accessed unless the parent `/users/{userId}` document exists and belongs to `request.auth.uid`.
++1. **Strict Owner Isolation**: Every document under `/users/{userId}` and `/users/{userId}/comparisons/{comparisonId}` is readable and writable exclusively by the verified authenticated user whose `request.auth.uid == userId`.
++2. **Master Gate Parent Check**: Subcollection records (`comparisons`) cannot be created or accessed unless the parent `/users/{userId}` document exists and belongs to `request.auth.uid`.
+ 3. **No PII Stored in Firestore**: Email, phone, and address are never written to Firestore documents; authentication profile identity remains strictly in Firebase Auth.
+ 4. **Verified Identity**: All write operations require `request.auth.token.email_verified == true`.
+-5. **Strict Schema & Bounds**: Every string field has explicit min/max length bounds and regex guards on IDs (`^[a-zA-Z0-9_\-]+$`). Bounded arrays enforce `.size() <= 30` (`favoritePlayerIds`) and `2 <= .size() <= 4` (`playerIds`).
++5. **Strict Schema & Bounds**: Every string field has explicit min/max length bounds and regex guards on IDs (`^[a-zA-Z0-9_\-]+$`). Bounded arrays enforce `.size() <= 30` with **every** element validated as a 1-64 char string (`favoritePlayerIds`, unrolled because rules have no loops) and `2 <= .size() <= 4` (`playerIds`).
+ 6. **Temporal & Immutability Integrity**: `createdAt` must equal `request.time` on creation and never change on update. `updatedAt` must equal `request.time` on creation and update. `uid`, `id`, and `ownerId` are immutable.
+ 7. **Action-Based Partial Updates**: Every `allow update` validates the full incoming entity via `isValid[Entity](incoming())` and restricts changed keys via `incoming().diff(existing()).affectedKeys().hasOnly(...)`.
+ 
+@@ -24,3 +24,4 @@
+ 10. **Immutable Field Mutation (`PATCH /users/user-1/comparisons/cmp-1`)**: Attempts to alter `ownerId` or `createdAt` during an update.
+ 11. **Invalid Enum Value Poisoning (`PATCH /users/user-1`)**: Sets `theme: "neon-cyberpunk"` outside `["dark", "light"]`.
+ 12. **Blanket List Query Scraping (`LIST /users/victim-uid/comparisons`)**: Authenticated as `attacker-uid`, attempts to list another user's comparisons.
++13. **Per-User Cap (Slot IDs)**: New comparison docs may only be created with ids `c0`..`c19`, so a user can never hold more than 20. Updates and deletes accept any valid id so older docs stay manageable.
+diff -ruN a/src/App.tsx b/src/App.tsx
+--- a/src/App.tsx	2026-12-19 22:46:36.355989901 +0000
++++ b/src/App.tsx	2026-12-19 22:46:36.358634099 +0000
+@@ -1,15 +1,21 @@
+ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
++import { FirebaseError } from 'firebase/app';
+ import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+ import { Activity, Bell, GitCompare, Moon, Sun, Users, X } from 'lucide-react';
+ import { INITIAL_ALERTS, INITIAL_LIVE_GAMES, NBA_PLAYERS } from './data/nbaPlayers';
+ import { auth, googleProvider } from './firebase/firebase';
+ import {
+   deleteCloudComparison,
+-  loadCloudComparisons,
++  isDefaultComparisonId,
++  isSlotId,
+   loadCloudUserPreferences,
+   loadLocalAlerts,
+   loadLocalComparisons,
+   loadLocalPreferences,
++  markComparisonsDirty,
++  MAX_CLOUD_COMPARISONS,
++  pickFreeSlotId,
++  reconcileCloudComparisons,
+   saveCloudComparison,
+   saveLocalAlerts,
+   saveLocalComparisons,
+@@ -34,7 +40,6 @@
+   findMatchupFromScoreboard,
+   sanitizeComparisonName,
+   sanitizeFavoritePlayerIds,
+-  sanitizeId,
+   shouldTriggerNotification,
+ } from './utils/nbaAnalytics';
+ import {
+@@ -81,6 +86,19 @@
+   const [authLoading, setAuthLoading] = useState(true);
+   const [syncStatus, setSyncStatus] = useState('Local mode · Sign in for cloud backup');
+   const [authError, setAuthError] = useState<string | null>(null);
++  // Non-auth load failures, keyed by source so one success doesn't hide another source's failure
++  const [dataErrors, setDataErrors] = useState<Record<string, string>>({});
++  const reportDataError = useCallback((key: string, message: string) => {
++    setDataErrors((prev) => (prev[key] === message ? prev : { ...prev, [key]: message }));
++  }, []);
++  const clearDataError = useCallback((key: string) => {
++    setDataErrors((prev) => {
++      if (!(key in prev)) return prev;
++      const { [key]: _removed, ...rest } = prev;
++      return rest;
++    });
++  }, []);
++  const bannerMessage = authError ?? Object.values(dataErrors)[0] ?? null;
+ 
+   const [preferences, setPreferences] = useState<UserPreferencesState>(() => loadLocalPreferences());
+   const [savedComparisons, setSavedComparisons] = useState<SavedComparisonPreset[]>(() =>
+@@ -125,6 +143,9 @@
+   const syncTimerRef = useRef<number | null>(null);
+   const detailRequestsRef = useRef<Set<string>>(new Set());
+   const matchupRequestsRef = useRef<Set<string>>(new Set());
++  const matchupFailedAtRef = useRef<Record<string, number>>({});
++  const savedComparisonsRef = useRef(savedComparisons);
++  savedComparisonsRef.current = savedComparisons;
+   const playersRef = useRef(players);
+   playersRef.current = players;
+   const prefsRef = useRef(preferences);
+@@ -295,10 +316,7 @@
+         } else {
+           await syncCloudUserPreferences(nextUser, prefsRef.current);
+         }
+-        const cloudComps = await loadCloudComparisons(nextUser);
+-        if (cloudComps.length > 0) {
+-          setSavedComparisons(cloudComps);
+-        }
++        setSavedComparisons(await reconcileCloudComparisons(nextUser, savedComparisonsRef.current));
+         setSyncStatus('Synced to Firebase Cloud');
+       } catch {
+         setSyncStatus('Signed in · Using local cache');
+@@ -366,9 +384,13 @@
+             name: mergedPlayers[0].name,
+           });
+         }
++        clearDataError('roster');
++      } else {
++        reportDataError('roster', 'Live player stats are unavailable right now. Showing cached stats.');
+       }
+     } catch {
+-      // Fallback cached roster remains seamlessly active
++      // The cached roster stays active; tell the user instead of failing silently
++      reportDataError('roster', 'Live player stats are unavailable right now. Showing cached stats.');
+     } finally {
+       setIsLoadingRoster(false);
+     }
+@@ -423,8 +445,10 @@
+           };
+         })
+       );
++      clearDataError('playerDetail');
+     } catch {
+-      // Retain existing summary data on network hiccup
++      // Keep the existing summary data, but let the user know the history didn't load
++      reportDataError('playerDetail', "Couldn't load this player's history. Close and reopen the player to retry.");
+     } finally {
+       detailRequestsRef.current.delete(espnId);
+       setLoadingDetailIds((prev) => {
+@@ -457,9 +481,12 @@
+           (a, b) => statusOrder[a.status] - statusOrder[b.status]
+         );
+         setGames(sortedEspn);
++        clearDataError('scoreboard');
++      } else {
++        reportDataError('scoreboard', 'Live scores are temporarily unavailable.');
+       }
+     } catch {
+-      // Fallback scoreboard remains active
++      reportDataError('scoreboard', 'Live scores are temporarily unavailable.');
+     } finally {
+       setIsSyncingEspn(false);
+     }
+@@ -474,9 +501,17 @@
+   useEffect(() => {
+     if (!isLiveRunning || !espnSourceActive) return;
+     const interval = window.setInterval(() => {
+-      void fetchLiveScoreboard();
++      if (!document.hidden) void fetchLiveScoreboard();
+     }, 30_000);
+-    return () => window.clearInterval(interval);
++    // Catch up immediately when the user comes back to the tab
++    const onVisibilityChange = () => {
++      if (!document.hidden) void fetchLiveScoreboard();
++    };
++    document.addEventListener('visibilitychange', onVisibilityChange);
++    return () => {
++      window.clearInterval(interval);
++      document.removeEventListener('visibilitychange', onVisibilityChange);
++    };
+   }, [isLiveRunning, espnSourceActive, fetchLiveScoreboard]);
+ 
+   // Hydrate player details whenever a player detail modal opens
+@@ -509,16 +544,29 @@
+     if (fromBoard) return;
+     if (Object.prototype.hasOwnProperty.call(teamMatchups, team)) return;
+     if (matchupRequestsRef.current.has(team)) return;
++    // After a failure, wait before retrying so a flaky upstream can't cause a request loop
++    if (Date.now() - (matchupFailedAtRef.current[team] ?? 0) < 60_000) return;
+ 
+     matchupRequestsRef.current.add(team);
+     setLoadingMatchupTeam(team);
+     fetch(`/api/nba/team/${encodeURIComponent(team)}/next-game`)
+-      .then((res) => (res.ok ? res.json() : { matchup: null }))
+-      .then((data: { matchup?: NextTeamMatchup | null }) => {
++      .then((res) => {
++        if (!res.ok) throw new Error('Next game fetch failed');
++        return res.json();
++      })
++      .then((data: { source?: string; matchup?: NextTeamMatchup | null }) => {
++        // The server answers 200 with source 'fallback' when ESPN fails. That is a transient
++        // failure, not "this team has no game", so it must not be cached.
++        if (data.source !== 'espn') {
++          matchupFailedAtRef.current[team] = Date.now();
++          return;
++        }
++        delete matchupFailedAtRef.current[team];
+         setTeamMatchups((prev) => ({ ...prev, [team]: data.matchup ?? null }));
+       })
+       .catch(() => {
+-        setTeamMatchups((prev) => ({ ...prev, [team]: null }));
++        // Leave the team uncached; the effect retries after the cooldown
++        matchupFailedAtRef.current[team] = Date.now();
+       })
+       .finally(() => {
+         matchupRequestsRef.current.delete(team);
+@@ -836,35 +884,52 @@
+     [recordSelectedPlayerIdentity]
+   );
+ 
++  // A failed cloud write is remembered so the next sign-in pushes local state up instead of
++  // overwriting it with stale cloud data.
++  const handleCloudComparisonFailure = useCallback((currentUser: User) => {
++    markComparisonsDirty(currentUser.uid);
++    setSyncStatus('Saved locally · Cloud sync pending');
++  }, []);
++
+   const handleSaveComparison = useCallback(
+     (name: string, playerIds: string[], statScope: StatScope) => {
++      const prev = savedComparisonsRef.current;
++      // Rules cap each user at 20 slot ids (c0..c19). When all are used, replace the oldest.
++      const id =
++        pickFreeSlotId(prev.map((c) => c.id)) ??
++        [...prev].reverse().find((c) => isSlotId(c.id))?.id ??
++        'c0';
+       const preset: SavedComparisonPreset = {
+-        id: sanitizeId(`${name.toLowerCase().replace(/\s+/g, '-')}-${Date.now().toString(36)}`),
++        id,
+         name: sanitizeComparisonName(name),
+         playerIds: playerIds.slice(0, 4),
+         statScope,
+         updatedAt: 'Just now',
+       };
+-      setSavedComparisons((prev) => [preset, ...prev].slice(0, 20));
++      const next = [preset, ...prev.filter((c) => c.id !== id)];
++      const kept = next.slice(0, MAX_CLOUD_COMPARISONS);
++      setSavedComparisons(kept);
+       if (user) {
+-        void saveCloudComparison(user, preset).catch(() => {
+-          // Handled via local fallback
+-        });
++        void saveCloudComparison(user, preset).catch(() => handleCloudComparisonFailure(user));
++        // Items pushed off the end of the list must also leave the cloud, or they'd come back
++        for (const dropped of next.slice(MAX_CLOUD_COMPARISONS)) {
++          if (!isSlotId(dropped.id)) continue;
++          void deleteCloudComparison(user, dropped.id).catch(() => handleCloudComparisonFailure(user));
++        }
+       }
+     },
+-    [user]
++    [user, handleCloudComparisonFailure]
+   );
+ 
+   const handleDeleteComparison = useCallback(
+     (id: string) => {
+       setSavedComparisons((prev) => prev.filter((c) => c.id !== id));
+-      if (user) {
+-        void deleteCloudComparison(user, id).catch(() => {
+-          // Handled via local fallback
+-        });
++      // Built-in presets only exist locally, so there is nothing to delete in the cloud
++      if (user && !isDefaultComparisonId(id)) {
++        void deleteCloudComparison(user, id).catch(() => handleCloudComparisonFailure(user));
+       }
+     },
+-    [user]
++    [user, handleCloudComparisonFailure]
+   );
+ 
+   const handleSignIn = async () => {
+@@ -872,9 +937,22 @@
+     try {
+       await signInWithPopup(auth, googleProvider);
+     } catch (err) {
+-      const msg = err instanceof Error ? err.message : 'Unable to complete sign-in.';
+-      if (!msg.includes('popup-closed-by-user')) {
+-        setAuthError('Sign-in popup was blocked or cancelled. Please allow popups and retry.');
++      const code = err instanceof FirebaseError ? err.code : '';
++      switch (code) {
++        case 'auth/popup-closed-by-user':
++        case 'auth/cancelled-popup-request':
++          break; // The user backed out; nothing to report
++        case 'auth/popup-blocked':
++          setAuthError('Your browser blocked the sign-in popup. Allow popups for this site and retry.');
++          break;
++        case 'auth/unauthorized-domain':
++          setAuthError('Sign-in is not enabled for this domain. Add it under Firebase Auth > Authorized domains.');
++          break;
++        case 'auth/network-request-failed':
++          setAuthError('Network error during sign-in. Check your connection and retry.');
++          break;
++        default:
++          setAuthError('Unable to complete sign-in. Please try again.');
+       }
+     }
+   };
+@@ -1038,17 +1116,20 @@
+       </div>
+ 
+       {/* Auth Error Feedback Banner */}
+-      {authError && (
++      {bannerMessage && (
+         <div
+           role="alert"
+           className="max-w-7xl w-full mx-auto px-4 sm:px-6 pt-4"
+         >
+           <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 flex items-center justify-between gap-3 text-xs text-rose-700 dark:text-rose-300">
+-            <span>{authError}</span>
++            <span>{bannerMessage}</span>
+             <button
+               type="button"
+-              aria-label="Dismiss auth message"
+-              onClick={() => setAuthError(null)}
++              aria-label="Dismiss message"
++              onClick={() => {
++                setAuthError(null);
++                setDataErrors({});
++              }}
+               className="p-1 hover:opacity-75"
+             >
+               <X className="w-4 h-4" />
+diff -ruN a/src/firebase/firebase.ts b/src/firebase/firebase.ts
+--- a/src/firebase/firebase.ts	2026-12-19 22:46:36.356556807 +0000
++++ b/src/firebase/firebase.ts	2026-12-19 22:46:36.359274356 +0000
+@@ -1,9 +1,22 @@
+ import { initializeApp } from 'firebase/app';
++import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
+ import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
++import { getFirestore } from 'firebase/firestore';
+ import firebaseConfig from '../../firebase-applet-config.json';
+ 
+ const app = initializeApp(firebaseConfig);
++
++// App Check proves requests come from this app, not a script reusing the public API key.
++// It is a no-op until `recaptchaSiteKey` is filled in firebase-applet-config.json, and it must be
++// initialised before any other Firebase service is used. For local dev, set
++// `self.FIREBASE_APPCHECK_DEBUG_TOKEN = true` before this line and register the token it prints.
++if (firebaseConfig.recaptchaSiteKey) {
++  initializeAppCheck(app, {
++    provider: new ReCaptchaV3Provider(firebaseConfig.recaptchaSiteKey),
++    isTokenAutoRefreshEnabled: true,
++  });
++}
++
+ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+ export const auth = getAuth(app);
+ export const googleProvider = new GoogleAuthProvider();
+@@ -59,15 +72,3 @@
+   console.error('Firestore Error: ', JSON.stringify(errInfo));
+   throw new Error(JSON.stringify(errInfo));
+ }
+-
+-async function testConnection() {
+-  try {
+-    await getDocFromServer(doc(db, 'test', 'connection'));
+-  } catch (error) {
+-    if (error instanceof Error && error.message.includes('the client is offline')) {
+-      console.error('Please check your Firebase configuration.');
+-    }
+-  }
+-}
+-
+-void testConnection();
+diff -ruN a/src/firebase/preferencesService.ts b/src/firebase/preferencesService.ts
+--- a/src/firebase/preferencesService.ts	2026-12-19 22:46:36.356572565 +0000
++++ b/src/firebase/preferencesService.ts	2026-12-19 22:46:36.359287126 +0000
+@@ -10,7 +10,6 @@
+   serverTimestamp,
+   setDoc,
+   updateDoc,
+-  where,
+ } from 'firebase/firestore';
+ import type { User } from 'firebase/auth';
+ import { db, handleFirestoreError, OperationType } from './firebase';
+@@ -61,6 +60,55 @@
+   },
+ ];
+ 
++// Firestore rules only allow new comparison docs in slots c0..c19, which caps each user at 20.
++export const MAX_CLOUD_COMPARISONS = 20;
++const SLOT_ID = /^c([0-9]|1[0-9])$/;
++const DEFAULT_COMPARISON_IDS = new Set(DEFAULT_SAVED_COMPARISONS.map((c) => c.id));
++
++export function isSlotId(id: string): boolean {
++  return SLOT_ID.test(id);
++}
++
++export function isDefaultComparisonId(id: string): boolean {
++  return DEFAULT_COMPARISON_IDS.has(id);
++}
++
++/** First unused slot id (c0..c19), or null when all 20 are taken. */
++export function pickFreeSlotId(usedIds: Iterable<string>): string | null {
++  const used = new Set(usedIds);
++  for (let i = 0; i < MAX_CLOUD_COMPARISONS; i += 1) {
++    const id = `c${i}`;
++    if (!used.has(id)) return id;
++  }
++  return null;
++}
++
++// Per-account sync bookkeeping so failed writes are retried instead of silently lost.
++const comparisonsDirtyKey = (uid: string) => `courtline_comparisons_dirty_${uid}`;
++const comparisonsSyncedKey = (uid: string) => `courtline_comparisons_synced_${uid}`;
++
++function readFlag(key: string): boolean {
++  try {
++    return localStorage.getItem(key) === '1';
++  } catch {
++    return false;
++  }
++}
++
++function writeFlag(key: string, on: boolean): void {
++  try {
++    if (on) localStorage.setItem(key, '1');
++    else localStorage.removeItem(key);
++  } catch {
++    // Ignore storage errors in private browsing
++  }
++}
++
++/** Call when a cloud write for comparisons failed; the next sign-in will push local state up. */
++export function markComparisonsDirty(uid: string): void {
++  writeFlag(comparisonsDirtyKey(uid), true);
++}
++
+ export function loadLocalPreferences(): UserPreferencesState {
+   try {
+     const raw = localStorage.getItem(LOCAL_PREFS_KEY);
+@@ -197,11 +245,12 @@
+ export async function loadCloudComparisons(user: User): Promise<SavedComparisonPreset[]> {
+   const path = `users/${user.uid}/comparisons`;
+   try {
++    // The path already scopes this to the user (see firestore.rules), and a single-field
++    // orderBy needs no composite index.
+     const q = query(
+       collection(db, 'users', user.uid, 'comparisons'),
+-      where('ownerId', '==', user.uid),
+       orderBy('updatedAt', 'desc'),
+-      limit(20)
++      limit(MAX_CLOUD_COMPARISONS)
+     );
+     const snap = await getDocs(q);
+     return snap.docs.map((d) => {
+@@ -263,3 +312,66 @@
+     handleFirestoreError(error, OperationType.DELETE, path);
+   }
+ }
++
++function sameComparison(a: SavedComparisonPreset, b: SavedComparisonPreset): boolean {
++  return (
++    a.id === b.id &&
++    a.name === b.name &&
++    a.statScope === b.statScope &&
++    a.playerIds.length === b.playerIds.length &&
++    a.playerIds.every((id, i) => id === b.playerIds[i])
++  );
++}
++
++/**
++ * Bring local and cloud comparisons into agreement on sign-in and return the list to display.
++ *
++ * - Normal case: the cloud is the source of truth, including when it is empty (so items deleted on
++ *   another device do not come back).
++ * - Local wins when an earlier cloud write failed (dirty flag): local state is pushed up and any
++ *   cloud docs missing locally are removed.
++ * - First sign-in on this device: cloud and local presets are merged, nothing is dropped.
++ * Local presets with legacy ids are moved into free slots, since rules only allow c0..c19.
++ * Throws on any cloud error, leaving the flags untouched so the next sign-in retries.
++ */
++export async function reconcileCloudComparisons(
++  user: User,
++  local: SavedComparisonPreset[]
++): Promise<SavedComparisonPreset[]> {
++  const cloud = await loadCloudComparisons(user);
++  const dirty = readFlag(comparisonsDirtyKey(user.uid));
++  const firstSync = !readFlag(comparisonsSyncedKey(user.uid));
++
++  if (!dirty && !firstSync) return cloud;
++
++  const localPresets = local.filter((c) => !isDefaultComparisonId(c.id) && c.playerIds.length >= 2);
++  const base = dirty ? [] : cloud;
++  const candidates = dirty
++    ? localPresets
++    : localPresets.filter((l) => !cloud.some((c) => sameComparison(c, l)));
++
++  const reserved = new Set(base.map((c) => c.id));
++  const toUpload: SavedComparisonPreset[] = [];
++  for (const preset of candidates) {
++    if (base.length + toUpload.length >= MAX_CLOUD_COMPARISONS) break;
++    // Keep an existing slot id when it is free; otherwise take the next free slot.
++    const id = isSlotId(preset.id) && !reserved.has(preset.id) ? preset.id : pickFreeSlotId(reserved);
++    if (!id) break;
++    reserved.add(id);
++    toUpload.push({ ...preset, id });
++  }
++
++  for (const preset of toUpload) {
++    await saveCloudComparison(user, preset);
++  }
++  if (dirty) {
++    const keep = new Set(toUpload.map((p) => p.id));
++    for (const stale of cloud) {
++      if (!keep.has(stale.id)) await deleteCloudComparison(user, stale.id);
++    }
++  }
++
++  writeFlag(comparisonsDirtyKey(user.uid), false);
++  writeFlag(comparisonsSyncedKey(user.uid), true);
++  return loadCloudComparisons(user);
++}

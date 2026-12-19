@@ -23,6 +23,11 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    // Hard cap: a user can only ever hold 20 comparisons because new docs must use slot ids c0..c19.
+    function isValidComparisonSlot(id) {
+      return id is string && id.matches('^c([0-9]|1[0-9])$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -39,21 +44,47 @@ service cloud.firestore {
       return val is string && (val == 'season' || val == 'career' || val == 'last20' || val == 'last10' || val == 'live');
     }
 
-    function isValidEventType(val) {
-      return val is string && (
-        val == 'close_game' ||
-        val == 'overtime' ||
-        val == 'triple_double' ||
-        val == 'forty_point' ||
-        val == 'milestone' ||
-        val == 'game_final'
-      );
+    // True when index i is past the end of the list, or holds a 1-64 char string.
+    // `||` short-circuits, so an out-of-range index is never read.
+    function isValidPlayerKeyAt(listVal, i) {
+      return listVal.size() <= i ||
+        (listVal[i] is string && listVal[i].size() >= 1 && listVal[i].size() <= 64);
     }
 
+    // Rules have no loops, so every slot up to the 30-item cap is checked explicitly.
     function isValidFavoritePlayerList(listVal) {
       return listVal is list &&
         listVal.size() <= 30 &&
-        (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() >= 1 && listVal[0].size() <= 64));
+        isValidPlayerKeyAt(listVal, 0) &&
+        isValidPlayerKeyAt(listVal, 1) &&
+        isValidPlayerKeyAt(listVal, 2) &&
+        isValidPlayerKeyAt(listVal, 3) &&
+        isValidPlayerKeyAt(listVal, 4) &&
+        isValidPlayerKeyAt(listVal, 5) &&
+        isValidPlayerKeyAt(listVal, 6) &&
+        isValidPlayerKeyAt(listVal, 7) &&
+        isValidPlayerKeyAt(listVal, 8) &&
+        isValidPlayerKeyAt(listVal, 9) &&
+        isValidPlayerKeyAt(listVal, 10) &&
+        isValidPlayerKeyAt(listVal, 11) &&
+        isValidPlayerKeyAt(listVal, 12) &&
+        isValidPlayerKeyAt(listVal, 13) &&
+        isValidPlayerKeyAt(listVal, 14) &&
+        isValidPlayerKeyAt(listVal, 15) &&
+        isValidPlayerKeyAt(listVal, 16) &&
+        isValidPlayerKeyAt(listVal, 17) &&
+        isValidPlayerKeyAt(listVal, 18) &&
+        isValidPlayerKeyAt(listVal, 19) &&
+        isValidPlayerKeyAt(listVal, 20) &&
+        isValidPlayerKeyAt(listVal, 21) &&
+        isValidPlayerKeyAt(listVal, 22) &&
+        isValidPlayerKeyAt(listVal, 23) &&
+        isValidPlayerKeyAt(listVal, 24) &&
+        isValidPlayerKeyAt(listVal, 25) &&
+        isValidPlayerKeyAt(listVal, 26) &&
+        isValidPlayerKeyAt(listVal, 27) &&
+        isValidPlayerKeyAt(listVal, 28) &&
+        isValidPlayerKeyAt(listVal, 29);
     }
 
     function isValidComparisonPlayerList(listVal) {
@@ -156,53 +187,6 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    // Validation Blueprint: SavedAlert
-    function isValidSavedAlert(data, userId, alertId) {
-      return data.keys().hasAll([
-          'id',
-          'ownerId',
-          'playerId',
-          'playerName',
-          'eventType',
-          'title',
-          'detail',
-          'read',
-          'createdAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id',
-          'ownerId',
-          'playerId',
-          'playerName',
-          'eventType',
-          'title',
-          'detail',
-          'read',
-          'createdAt'
-        ]) &&
-        isValidId(data.id) &&
-        data.id == alertId &&
-        isValidId(data.ownerId) &&
-        data.ownerId == userId &&
-        data.ownerId == request.auth.uid &&
-        data.playerId is string &&
-        data.playerId.size() >= 1 &&
-        data.playerId.size() <= 64 &&
-        data.playerId.matches('^[a-zA-Z0-9_\\-]+$') &&
-        data.playerName is string &&
-        data.playerName.size() >= 1 &&
-        data.playerName.size() <= 80 &&
-        isValidEventType(data.eventType) &&
-        data.title is string &&
-        data.title.size() >= 1 &&
-        data.title.size() <= 120 &&
-        data.detail is string &&
-        data.detail.size() >= 1 &&
-        data.detail.size() <= 240 &&
-        data.read is bool &&
-        data.createdAt is timestamp;
-    }
-
     function parentUserExists(userId) {
       return exists(/databases/$(database)/documents/users/$(userId));
     }
@@ -272,15 +256,15 @@ service cloud.firestore {
           parentUserExists(userId) &&
           existing().ownerId == request.auth.uid;
 
+        // The path already scopes this to the signed-in user's own subcollection.
         allow list: if isOwner(userId) &&
           isValidId(userId) &&
-          parentUserExists(userId) &&
-          resource.data.ownerId == request.auth.uid;
+          parentUserExists(userId);
 
         allow create: if isVerified() &&
           isOwner(userId) &&
           isValidId(userId) &&
-          isValidId(comparisonId) &&
+          isValidComparisonSlot(comparisonId) &&
           isValidSavedComparison(incoming(), userId, comparisonId) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
@@ -307,52 +291,6 @@ service cloud.firestore {
           isOwner(userId) &&
           isValidId(userId) &&
           isValidId(comparisonId) &&
-          parentUserExists(userId) &&
-          existing().ownerId == request.auth.uid;
-      }
-
-      // Collection 3: /users/{userId}/alertHistory/{alertId}
-      match /alertHistory/{alertId} {
-        allow get: if isOwner(userId) &&
-          isValidId(userId) &&
-          isValidId(alertId) &&
-          parentUserExists(userId) &&
-          existing().ownerId == request.auth.uid;
-
-        allow list: if isOwner(userId) &&
-          isValidId(userId) &&
-          parentUserExists(userId) &&
-          resource.data.ownerId == request.auth.uid;
-
-        allow create: if isVerified() &&
-          isOwner(userId) &&
-          isValidId(userId) &&
-          isValidId(alertId) &&
-          isValidSavedAlert(incoming(), userId, alertId) &&
-          incoming().createdAt == request.time &&
-          parentUserExists(userId);
-
-        allow update: if isVerified() &&
-          isOwner(userId) &&
-          isValidId(userId) &&
-          isValidId(alertId) &&
-          isValidSavedAlert(incoming(), userId, alertId) &&
-          incoming().id == existing().id &&
-          incoming().ownerId == existing().ownerId &&
-          incoming().playerId == existing().playerId &&
-          incoming().playerName == existing().playerName &&
-          incoming().eventType == existing().eventType &&
-          incoming().title == existing().title &&
-          incoming().detail == existing().detail &&
-          incoming().createdAt == existing().createdAt &&
-          parentUserExists(userId) &&
-          // Action: Mark alert as read/unread
-          incoming().diff(existing()).affectedKeys().hasOnly(['read']);
-
-        allow delete: if isVerified() &&
-          isOwner(userId) &&
-          isValidId(userId) &&
-          isValidId(alertId) &&
           parentUserExists(userId) &&
           existing().ownerId == request.auth.uid;
       }

@@ -1,15 +1,21 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { FirebaseError } from 'firebase/app';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { Activity, Bell, GitCompare, Moon, Sun, Users, X } from 'lucide-react';
 import { INITIAL_ALERTS, INITIAL_LIVE_GAMES, NBA_PLAYERS } from './data/nbaPlayers';
 import { auth, googleProvider } from './firebase/firebase';
 import {
   deleteCloudComparison,
-  loadCloudComparisons,
+  isDefaultComparisonId,
+  isSlotId,
   loadCloudUserPreferences,
   loadLocalAlerts,
   loadLocalComparisons,
   loadLocalPreferences,
+  markComparisonsDirty,
+  MAX_CLOUD_COMPARISONS,
+  pickFreeSlotId,
+  reconcileCloudComparisons,
   saveCloudComparison,
   saveLocalAlerts,
   saveLocalComparisons,
@@ -34,7 +40,6 @@ import {
   findMatchupFromScoreboard,
   sanitizeComparisonName,
   sanitizeFavoritePlayerIds,
-  sanitizeId,
   shouldTriggerNotification,
 } from './utils/nbaAnalytics';
 import {
@@ -81,6 +86,19 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [syncStatus, setSyncStatus] = useState('Local mode · Sign in for cloud backup');
   const [authError, setAuthError] = useState<string | null>(null);
+  // Non-auth load failures, keyed by source so one success doesn't hide another source's failure
+  const [dataErrors, setDataErrors] = useState<Record<string, string>>({});
+  const reportDataError = useCallback((key: string, message: string) => {
+    setDataErrors((prev) => (prev[key] === message ? prev : { ...prev, [key]: message }));
+  }, []);
+  const clearDataError = useCallback((key: string) => {
+    setDataErrors((prev) => {
+      if (!(key in prev)) return prev;
+      const { [key]: _removed, ...rest } = prev;
+      return rest;
+    });
+  }, []);
+  const bannerMessage = authError ?? Object.values(dataErrors)[0] ?? null;
 
   const [preferences, setPreferences] = useState<UserPreferencesState>(() => loadLocalPreferences());
   const [savedComparisons, setSavedComparisons] = useState<SavedComparisonPreset[]>(() =>
@@ -125,6 +143,9 @@ export default function App() {
   const syncTimerRef = useRef<number | null>(null);
   const detailRequestsRef = useRef<Set<string>>(new Set());
   const matchupRequestsRef = useRef<Set<string>>(new Set());
+  const matchupFailedAtRef = useRef<Record<string, number>>({});
+  const savedComparisonsRef = useRef(savedComparisons);
+  savedComparisonsRef.current = savedComparisons;
   const playersRef = useRef(players);
   playersRef.current = players;
   const prefsRef = useRef(preferences);
@@ -295,10 +316,7 @@ export default function App() {
         } else {
           await syncCloudUserPreferences(nextUser, prefsRef.current);
         }
-        const cloudComps = await loadCloudComparisons(nextUser);
-        if (cloudComps.length > 0) {
-          setSavedComparisons(cloudComps);
-        }
+        setSavedComparisons(await reconcileCloudComparisons(nextUser, savedComparisonsRef.current));
         setSyncStatus('Synced to Firebase Cloud');
       } catch {
         setSyncStatus('Signed in · Using local cache');
@@ -366,9 +384,13 @@ export default function App() {
             name: mergedPlayers[0].name,
           });
         }
+        clearDataError('roster');
+      } else {
+        reportDataError('roster', 'Live player stats are unavailable right now. Showing cached stats.');
       }
     } catch {
-      // Fallback cached roster remains seamlessly active
+      // The cached roster stays active; tell the user instead of failing silently
+      reportDataError('roster', 'Live player stats are unavailable right now. Showing cached stats.');
     } finally {
       setIsLoadingRoster(false);
     }
@@ -423,8 +445,10 @@ export default function App() {
           };
         })
       );
+      clearDataError('playerDetail');
     } catch {
-      // Retain existing summary data on network hiccup
+      // Keep the existing summary data, but let the user know the history didn't load
+      reportDataError('playerDetail', "Couldn't load this player's history. Close and reopen the player to retry.");
     } finally {
       detailRequestsRef.current.delete(espnId);
       setLoadingDetailIds((prev) => {
@@ -457,13 +481,16 @@ export default function App() {
           (a, b) => statusOrder[a.status] - statusOrder[b.status]
         );
         setGames(sortedEspn);
+        clearDataError('scoreboard');
+      } else {
+        reportDataError('scoreboard', 'Live scores are temporarily unavailable.');
       }
     } catch {
-      // Fallback scoreboard remains active
+      reportDataError('scoreboard', 'Live scores are temporarily unavailable.');
     } finally {
       setIsSyncingEspn(false);
     }
-  }, []);
+  }, [clearDataError, reportDataError]);
 
   useEffect(() => {
     void fetchLiveScoreboard();
@@ -474,9 +501,17 @@ export default function App() {
   useEffect(() => {
     if (!isLiveRunning || !espnSourceActive) return;
     const interval = window.setInterval(() => {
-      void fetchLiveScoreboard();
+      if (!document.hidden) void fetchLiveScoreboard();
     }, 30_000);
-    return () => window.clearInterval(interval);
+    // Catch up immediately when the user comes back to the tab
+    const onVisibilityChange = () => {
+      if (!document.hidden) void fetchLiveScoreboard();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [isLiveRunning, espnSourceActive, fetchLiveScoreboard]);
 
   // Hydrate player details whenever a player detail modal opens
@@ -509,16 +544,29 @@ export default function App() {
     if (fromBoard) return;
     if (Object.prototype.hasOwnProperty.call(teamMatchups, team)) return;
     if (matchupRequestsRef.current.has(team)) return;
+    // After a failure, wait before retrying so a flaky upstream can't cause a request loop
+    if (Date.now() - (matchupFailedAtRef.current[team] ?? 0) < 60_000) return;
 
     matchupRequestsRef.current.add(team);
     setLoadingMatchupTeam(team);
     fetch(`/api/nba/team/${encodeURIComponent(team)}/next-game`)
-      .then((res) => (res.ok ? res.json() : { matchup: null }))
-      .then((data: { matchup?: NextTeamMatchup | null }) => {
+      .then((res) => {
+        if (!res.ok) throw new Error('Next game fetch failed');
+        return res.json();
+      })
+      .then((data: { source?: string; matchup?: NextTeamMatchup | null }) => {
+        // The server answers 200 with source 'fallback' when ESPN fails. That is a transient
+        // failure, not "this team has no game", so it must not be cached.
+        if (data.source !== 'espn') {
+          matchupFailedAtRef.current[team] = Date.now();
+          return;
+        }
+        delete matchupFailedAtRef.current[team];
         setTeamMatchups((prev) => ({ ...prev, [team]: data.matchup ?? null }));
       })
       .catch(() => {
-        setTeamMatchups((prev) => ({ ...prev, [team]: null }));
+        // Leave the team uncached; the effect retries after the cooldown
+        matchupFailedAtRef.current[team] = Date.now();
       })
       .finally(() => {
         matchupRequestsRef.current.delete(team);
@@ -836,35 +884,52 @@ export default function App() {
     [recordSelectedPlayerIdentity]
   );
 
+  // A failed cloud write is remembered so the next sign-in pushes local state up instead of
+  // overwriting it with stale cloud data.
+  const handleCloudComparisonFailure = useCallback((currentUser: User) => {
+    markComparisonsDirty(currentUser.uid);
+    setSyncStatus('Saved locally · Cloud sync pending');
+  }, []);
+
   const handleSaveComparison = useCallback(
     (name: string, playerIds: string[], statScope: StatScope) => {
+      const prev = savedComparisonsRef.current;
+      // Rules cap each user at 20 slot ids (c0..c19). When all are used, replace the oldest.
+      const id =
+        pickFreeSlotId(prev.map((c) => c.id)) ??
+        [...prev].reverse().find((c) => isSlotId(c.id))?.id ??
+        'c0';
       const preset: SavedComparisonPreset = {
-        id: sanitizeId(`${name.toLowerCase().replace(/\s+/g, '-')}-${Date.now().toString(36)}`),
+        id,
         name: sanitizeComparisonName(name),
         playerIds: playerIds.slice(0, 4),
         statScope,
         updatedAt: 'Just now',
       };
-      setSavedComparisons((prev) => [preset, ...prev].slice(0, 20));
+      const next = [preset, ...prev.filter((c) => c.id !== id)];
+      const kept = next.slice(0, MAX_CLOUD_COMPARISONS);
+      setSavedComparisons(kept);
       if (user) {
-        void saveCloudComparison(user, preset).catch(() => {
-          // Handled via local fallback
-        });
+        void saveCloudComparison(user, preset).catch(() => handleCloudComparisonFailure(user));
+        // Items pushed off the end of the list must also leave the cloud, or they'd come back
+        for (const dropped of next.slice(MAX_CLOUD_COMPARISONS)) {
+          if (!isSlotId(dropped.id)) continue;
+          void deleteCloudComparison(user, dropped.id).catch(() => handleCloudComparisonFailure(user));
+        }
       }
     },
-    [user]
+    [user, handleCloudComparisonFailure]
   );
 
   const handleDeleteComparison = useCallback(
     (id: string) => {
       setSavedComparisons((prev) => prev.filter((c) => c.id !== id));
-      if (user) {
-        void deleteCloudComparison(user, id).catch(() => {
-          // Handled via local fallback
-        });
+      // Built-in presets only exist locally, so there is nothing to delete in the cloud
+      if (user && !isDefaultComparisonId(id)) {
+        void deleteCloudComparison(user, id).catch(() => handleCloudComparisonFailure(user));
       }
     },
-    [user]
+    [user, handleCloudComparisonFailure]
   );
 
   const handleSignIn = async () => {
@@ -872,9 +937,22 @@ export default function App() {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to complete sign-in.';
-      if (!msg.includes('popup-closed-by-user')) {
-        setAuthError('Sign-in popup was blocked or cancelled. Please allow popups and retry.');
+      const code = err instanceof FirebaseError ? err.code : '';
+      switch (code) {
+        case 'auth/popup-closed-by-user':
+        case 'auth/cancelled-popup-request':
+          break; // The user backed out; nothing to report
+        case 'auth/popup-blocked':
+          setAuthError('Your browser blocked the sign-in popup. Allow popups for this site and retry.');
+          break;
+        case 'auth/unauthorized-domain':
+          setAuthError('Sign-in is not enabled for this domain. Add it under Firebase Auth > Authorized domains.');
+          break;
+        case 'auth/network-request-failed':
+          setAuthError('Network error during sign-in. Check your connection and retry.');
+          break;
+        default:
+          setAuthError('Unable to complete sign-in. Please try again.');
       }
     }
   };
@@ -1037,18 +1115,21 @@ export default function App() {
         </div>
       </div>
 
-      {/* Auth Error Feedback Banner */}
-      {authError && (
+      {/* Auth & Data Error Feedback Banner */}
+      {bannerMessage && (
         <div
           role="alert"
           className="max-w-7xl w-full mx-auto px-4 sm:px-6 pt-4"
         >
           <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 flex items-center justify-between gap-3 text-xs text-rose-700 dark:text-rose-300">
-            <span>{authError}</span>
+            <span>{bannerMessage}</span>
             <button
               type="button"
-              aria-label="Dismiss auth message"
-              onClick={() => setAuthError(null)}
+              aria-label="Dismiss message"
+              onClick={() => {
+                setAuthError(null);
+                setDataErrors({});
+              }}
               className="p-1 hover:opacity-75"
             >
               <X className="w-4 h-4" />

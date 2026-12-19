@@ -2,11 +2,11 @@
 
 ## 1. Data Invariants
 
-1. **Strict Owner Isolation**: Every document under `/users/{userId}`, `/users/{userId}/comparisons/{comparisonId}`, and `/users/{userId}/alertHistory/{alertId}` is readable and writable exclusively by the verified authenticated user whose `request.auth.uid == userId`.
-2. **Master Gate Parent Check**: Subcollection records (`comparisons`, `alertHistory`) cannot be created or accessed unless the parent `/users/{userId}` document exists and belongs to `request.auth.uid`.
+1. **Strict Owner Isolation**: Every document under `/users/{userId}` and `/users/{userId}/comparisons/{comparisonId}` is readable and writable exclusively by the verified authenticated user whose `request.auth.uid == userId`.
+2. **Master Gate Parent Check**: Subcollection records (`comparisons`) cannot be created or accessed unless the parent `/users/{userId}` document exists and belongs to `request.auth.uid`.
 3. **No PII Stored in Firestore**: Email, phone, and address are never written to Firestore documents; authentication profile identity remains strictly in Firebase Auth.
 4. **Verified Identity**: All write operations require `request.auth.token.email_verified == true`.
-5. **Strict Schema & Bounds**: Every string field has explicit min/max length bounds and regex guards on IDs (`^[a-zA-Z0-9_\-]+$`). Bounded arrays enforce `.size() <= 30` (`favoritePlayerIds`) and `2 <= .size() <= 4` (`playerIds`).
+5. **Strict Schema & Bounds**: Every string field has explicit min/max length bounds and regex guards on IDs (`^[a-zA-Z0-9_\-]+$`). Bounded arrays enforce `.size() <= 30` with **every** element validated as a 1-64 char string (`favoritePlayerIds`, unrolled because rules have no loops) and `2 <= .size() <= 4` (`playerIds`).
 6. **Temporal & Immutability Integrity**: `createdAt` must equal `request.time` on creation and never change on update. `updatedAt` must equal `request.time` on creation and update. `uid`, `id`, and `ownerId` are immutable.
 7. **Action-Based Partial Updates**: Every `allow update` validates the full incoming entity via `isValid[Entity](incoming())` and restricts changed keys via `incoming().diff(existing()).affectedKeys().hasOnly(...)`.
 
@@ -24,3 +24,4 @@
 10. **Immutable Field Mutation (`PATCH /users/user-1/comparisons/cmp-1`)**: Attempts to alter `ownerId` or `createdAt` during an update.
 11. **Invalid Enum Value Poisoning (`PATCH /users/user-1`)**: Sets `theme: "neon-cyberpunk"` outside `["dark", "light"]`.
 12. **Blanket List Query Scraping (`LIST /users/victim-uid/comparisons`)**: Authenticated as `attacker-uid`, attempts to list another user's comparisons.
+13. **Per-User Cap (Slot IDs)**: New comparison docs may only be created with ids `c0`..`c19`, so a user can never hold more than 20. Updates and deletes accept any valid id so older docs stay manageable.

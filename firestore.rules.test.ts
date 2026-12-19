@@ -16,8 +16,10 @@ const blueprint = JSON.parse(
 
 const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const TEAM_PATTERN = /^[A-Z]{0,5}$/;
+const SLOT_PATTERN = /^c([0-9]|1[0-9])$/;
+const isPlayerKey = (v: unknown) => typeof v === 'string' && v.length >= 1 && v.length <= 64;
 const VALID_THEMES = new Set(['dark', 'light']);
-const VALID_SCOPES = new Set(['season', 'career', 'last10', 'live']);
+const VALID_SCOPES = new Set(['season', 'career', 'last20', 'last10', 'live']);
 
 interface AuthContext {
   uid: string;
@@ -42,6 +44,7 @@ function simulateUserPrefsCreate(
   if (!VALID_SCOPES.has(String(data.defaultStatScope))) return false;
   if (typeof data.favoriteTeam !== 'string' || !TEAM_PATTERN.test(data.favoriteTeam)) return false;
   if (!Array.isArray(data.favoritePlayerIds) || data.favoritePlayerIds.length > 30) return false;
+  if (!data.favoritePlayerIds.every(isPlayerKey)) return false;
   if (data.createdAt !== serverTime || data.updatedAt !== serverTime) return false;
   return true;
 }
@@ -56,7 +59,7 @@ function simulateComparisonCreate(
 ): boolean {
   if (!auth || !auth.emailVerified || auth.uid !== userId) return false;
   if (!parentExists) return false;
-  if (!ID_PATTERN.test(userId) || !ID_PATTERN.test(comparisonId) || comparisonId.length > 128) return false;
+  if (!ID_PATTERN.test(userId) || !SLOT_PATTERN.test(comparisonId)) return false;
   const required = blueprint.entities.SavedComparison.required as string[];
   const keys = Object.keys(data);
   if (!required.every((k) => keys.includes(k))) return false;
@@ -76,9 +79,11 @@ test('firestore.rules enforces global deny-all, verified writes, and all bluepri
   assert.match(rulesContent, /request\.auth\.token\.email_verified == true/);
   assert.match(rulesContent, /match \/users\/\{userId\}/);
   assert.match(rulesContent, /match \/comparisons\/\{comparisonId\}/);
-  assert.match(rulesContent, /match \/alertHistory\/\{alertId\}/);
+  assert.doesNotMatch(rulesContent, /alertHistory/, 'unused alertHistory rules were removed');
+  assert.match(rulesContent, /isValidComparisonSlot\(comparisonId\)/);
+  assert.equal((rulesContent.match(/isValidPlayerKeyAt\(listVal, \d+\)/g) ?? []).length, 30);
   assert.match(rulesContent, /allow list: if false;/);
-  assert.match(rulesContent, /resource\.data\.ownerId == request\.auth\.uid/);
+  assert.match(rulesContent, /existing\(\)\.ownerId == request\.auth\.uid/);
 });
 
 test('Dirty Dozen adversarial payloads are rejected', () => {
@@ -120,8 +125,8 @@ test('Dirty Dozen adversarial payloads are rejected', () => {
     simulateComparisonCreate(
       { uid: 'user-1', emailVerified: true },
       'user-1',
-      'cmp-1',
-      { id: 'cmp-1', ownerId: 'user-2', name: 'MVP Race', playerIds: ['nikola-jokic', 'shai-gilgeous-alexander'], statScope: 'season', createdAt: now, updatedAt: now },
+      'c0',
+      { id: 'c0', ownerId: 'user-2', name: 'MVP Race', playerIds: ['nikola-jokic', 'shai-gilgeous-alexander'], statScope: 'season', createdAt: now, updatedAt: now },
       true,
       now
     ),
@@ -133,8 +138,8 @@ test('Dirty Dozen adversarial payloads are rejected', () => {
     simulateComparisonCreate(
       { uid: 'user-1', emailVerified: true },
       'user-1',
-      'cmp-1',
-      { id: 'cmp-1', ownerId: 'user-1', name: 'MVP Race', playerIds: ['nikola-jokic', 'shai-gilgeous-alexander'], statScope: 'season', createdAt: now, updatedAt: now },
+      'c0',
+      { id: 'c0', ownerId: 'user-1', name: 'MVP Race', playerIds: ['nikola-jokic', 'shai-gilgeous-alexander'], statScope: 'season', createdAt: now, updatedAt: now },
       false,
       now
     ),
@@ -170,8 +175,8 @@ test('Dirty Dozen adversarial payloads are rejected', () => {
     simulateComparisonCreate(
       { uid: 'user-1', emailVerified: true },
       'user-1',
-      'cmp-2',
-      { id: 'cmp-2', ownerId: 'user-1', name: 'Poison', playerIds: ['nikola-jokic', 'shai-gilgeous-alexander', 999], statScope: 'season', createdAt: now, updatedAt: now },
+      'c1',
+      { id: 'c1', ownerId: 'user-1', name: 'Poison', playerIds: ['nikola-jokic', 'shai-gilgeous-alexander', 999], statScope: 'season', createdAt: now, updatedAt: now },
       true,
       now
     ),
@@ -183,6 +188,27 @@ test('Dirty Dozen adversarial payloads are rejected', () => {
     simulateUserPrefsCreate({ uid: 'user-1', emailVerified: true }, 'user-1', { ...basePrefs, createdAt: now - 50000 }, now),
     false
   );
+
+  // 8b. Element type/size poisoning deep in favoritePlayerIds (previously only element 0 was checked)
+  for (const poisoned of [[...Array(5).fill('p'), 42], [...Array(29).fill('p'), 'x'.repeat(65)], ['ok', '']]) {
+    assert.equal(
+      simulateUserPrefsCreate({ uid: 'user-1', emailVerified: true }, 'user-1', { ...basePrefs, favoritePlayerIds: poisoned }, now),
+      false
+    );
+  }
+
+  // 8c. Per-user cap: comparisons can only be created in slots c0..c19
+  const validComparison = (id: string) => ({
+    id, ownerId: 'user-1', name: 'Slot test', playerIds: ['nikola-jokic', 'shai-gilgeous-alexander'],
+    statScope: 'last20', createdAt: now, updatedAt: now,
+  });
+  const create = (id: string) =>
+    simulateComparisonCreate({ uid: 'user-1', emailVerified: true }, 'user-1', id, validComparison(id), true, now);
+  assert.equal(create('c0'), true);
+  assert.equal(create('c19'), true);
+  assert.equal(create('c20'), false);
+  assert.equal(create('c01'), false);
+  assert.equal(create('legacy-name-lk3j2'), false);
 
   // 11. Invalid enum value poisoning
   assert.equal(
