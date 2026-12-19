@@ -22,6 +22,7 @@ import {
   getLastOpponentGames,
   getPlayerSeasonThreePtAvg,
   getRecentGamesAgainstOpponent,
+  getRecentGamesMetricAverage,
   getRecentGamesWindow,
   getScopedStats,
   getTodayGameMap,
@@ -633,4 +634,47 @@ test('buildWorkloadEvaluationSeries and computeBackToBackSplits evaluate +/-, mi
   assert.ok(getPlayerSeasonThreePtAvg(jokic) >= 0);
   assert.equal(getScopedStats(jokic, 'season').tpm, getPlayerSeasonThreePtAvg(jokic));
 });
+
+test('getRecentGamesMetricAverage computes L6 historical baseline across pts, reb, ast, and tpm', () => {
+  const jokic = NBA_PLAYERS.find((p) => p.id === 'nikola-jokic')!;
+  const sixGames = [30, 27, 38, 31, 32, 24].map((pts, i) => ({
+    gameId: `den-${i}`,
+    date: `Mar ${i + 1}`,
+    opponent: 'DEN',
+    home: i % 2 === 0,
+    result: (i % 2 === 0 ? 'W' : 'L') as 'W' | 'L',
+    score: '120-115',
+    min: 36,
+    pts,
+    reb: 8 + i,
+    ast: 6 + i,
+    stl: 1,
+    blk: 1,
+    tov: 3,
+    fgm: 10,
+    fga: 20,
+    tpm: 2 + (i % 3),
+    tpa: 7,
+    plusMinus: 4,
+  }));
+
+  const summary = computeRecentGamesSummary(sixGames, jokic.seasonStats, false);
+  const ptsBaseline = getRecentGamesMetricAverage(summary, 'pts');
+  const rebBaseline = getRecentGamesMetricAverage(summary, 'reb');
+  const astBaseline = getRecentGamesMetricAverage(summary, 'ast');
+  const tpmBaseline = getRecentGamesMetricAverage(summary, 'tpm');
+
+  assert.equal(ptsBaseline, 30.3);
+  assert.equal(rebBaseline, 10.5);
+  assert.equal(astBaseline, 8.5);
+  assert.equal(tpmBaseline, 3.0);
+
+  const series = buildHistoricalFormSeries(sixGames, 'pts', ptsBaseline);
+  assert.equal(series.filter((pt) => pt.isAboveAvg).length, 3); // 38, 31, 32 >= 30.3
+  assert.equal(series.filter((pt) => !pt.isAboveAvg).length, 3); // 30, 27, 24 < 30.3
+  assert.equal(series[0].baseline, 30.3);
+  assert.equal(series[0].deltaFromAvg, -0.3);
+  assert.equal(getRecentGamesMetricAverage(null, 'pts'), 0);
+});
+
 

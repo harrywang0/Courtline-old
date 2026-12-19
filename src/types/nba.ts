@@ -56,6 +56,7 @@ export interface SeasonStatLine {
 export interface GameLogEntry {
   gameId: string;
   date: string;
+  team?: string;
   opponent: string;
   home: boolean;
   result: 'W' | 'L';

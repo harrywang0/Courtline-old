@@ -86,6 +86,7 @@ export function formatCombinedFormAvgLabel(
 
 export interface HistoricalFormPoint {
   key: string;
+  team?: string;
   opponent: string;
   home: boolean;
   venueCode: 'H' | 'A';
@@ -284,6 +285,23 @@ export function computeRecentGamesSummary(
   };
 }
 
+export function getRecentGamesMetricAverage(
+  summary: Pick<ScopedStatSummary, 'ppg' | 'rpg' | 'apg' | 'tpm'> | null,
+  metric: FormMetricKey
+): number {
+  if (!summary) return 0;
+  switch (metric) {
+    case 'pts':
+      return summary.ppg;
+    case 'reb':
+      return summary.rpg;
+    case 'ast':
+      return summary.apg;
+    case 'tpm':
+      return summary.tpm;
+  }
+}
+
 export function getScopedStats(player: NBAPlayer, scope: StatScope): ScopedStatSummary {
   const fallbackSeasonTpm = getPlayerSeasonThreePtAvg(player);
 
@@ -436,6 +454,7 @@ export function buildHistoricalFormSeries(
     const venueLabel = g.home ? 'Home' : 'Away';
     return {
       key: `${g.gameId}-${idx}`,
+      team: g.team,
       opponent: g.opponent,
       home: g.home,
       venueCode: g.home ? 'H' : 'A',

@@ -1,10 +1,12 @@
 import express from 'express';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import { NBA_PLAYERS } from './src/data/nbaPlayers';
 import {
+  buildOpponentSplitFromRecentGames,
   extractPlayerPlusMinusMap,
   filterScoreboardEventsForDate,
   formatNbaEasternDateParam,
@@ -336,8 +338,9 @@ async function startServer() {
 
       const seasonFilter = (currentRaw.filters ?? []).find((f) => f.name === 'season');
       const currentYearVal = seasonFilter?.value ?? '2027';
-      const seasonOptions = (seasonFilter?.options ?? []).slice(0, 5);
-      const currentOption = seasonOptions.find((o) => o.value === currentYearVal);
+      const allCareerSeasonOptions = (seasonFilter?.options ?? []).filter((o) => Boolean(o.value));
+      const seasonOptions = allCareerSeasonOptions.slice(0, 5);
+      const currentOption = allCareerSeasonOptions.find((o) => o.value === currentYearVal);
       const currentLabel = currentOption?.displayValue ?? '2026-27';
 
       const priorOptions = seasonOptions
@@ -365,52 +368,108 @@ async function startServer() {
         ),
       ];
 
-      const split = parseEspnOpponentSplits(allSeasons, espnId, normOpp);
+      let split = parseEspnOpponentSplits(allSeasons, espnId, normOpp);
 
-      // Fetch individual ESPN game logs across only the seasons needed to gather the last 6 meetings vs normOpp
+      // Build ordered list of all career NBA season year values (newest -> oldest) so we include
+      // games played against normOpp even while the player was on a different team in earlier seasons.
+      const careerYearVals: string[] = [];
+      const seenCareerYears = new Set<string>();
+      for (const opt of allCareerSeasonOptions) {
+        if (opt.value && !seenCareerYears.has(opt.value)) {
+          seenCareerYears.add(opt.value);
+          careerYearVals.push(opt.value);
+        }
+      }
+      if (currentYearVal && !seenCareerYears.has(currentYearVal)) {
+        seenCareerYears.add(currentYearVal);
+        careerYearVals.unshift(currentYearVal);
+      }
+
+      const labelToYearVal = new Map<string, string>();
+      for (const opt of allCareerSeasonOptions) {
+        if (opt.displayValue && opt.value) {
+          labelToYearVal.set(opt.displayValue, opt.value);
+        }
+      }
+      if (currentLabel && currentYearVal) {
+        labelToYearVal.set(currentLabel, currentYearVal);
+      }
+
+      const fetchSeasonGameLog = async (yearVal: string): Promise<EspnGameLogResponse | null> => {
+        const url = `https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/${espnId}/gamelog?season=${encodeURIComponent(yearVal)}`;
+        try {
+          return await fetchJsonWithTimeout<EspnGameLogResponse>(url, 5500);
+        } catch {
+          return null;
+        }
+      };
+
+      // Pass 1: Fetch game logs for the newest seasons where the 5-season splits already show games vs normOpp
+      const fetchedYears = new Set<string>();
+      const collectedLogs: EspnGameLogResponse[] = [];
+      const initialYearVals: string[] = [];
       if (split.hasHistory && split.bySeason.length > 0) {
-        const labelToYearVal = new Map<string, string>();
-        for (const opt of seasonOptions) {
-          if (opt.displayValue && opt.value) {
-            labelToYearVal.set(opt.displayValue, opt.value);
-          }
-        }
-        if (currentLabel && currentYearVal) {
-          labelToYearVal.set(currentLabel, currentYearVal);
-        }
-
         const seasonsNewestFirst = [...split.bySeason].reverse();
-        const targetYearVals: string[] = [];
         let neededGp = 0;
         for (const s of seasonsNewestFirst) {
           const yearVal = labelToYearVal.get(s.season);
-          if (!yearVal) continue;
-          targetYearVals.push(yearVal);
+          if (!yearVal || fetchedYears.has(yearVal)) continue;
+          fetchedYears.add(yearVal);
+          initialYearVals.push(yearVal);
           neededGp += s.gp;
           if (neededGp >= 6) break;
         }
+      }
 
-        const gamelogResponses = await Promise.all(
-          targetYearVals.map(async (yearVal) => {
-            const url =
-              yearVal === currentYearVal
-                ? `https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/${espnId}/gamelog`
-                : `https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/${espnId}/gamelog?season=${encodeURIComponent(yearVal)}`;
-            try {
-              return await fetchJsonWithTimeout<EspnGameLogResponse>(url, 5500);
-            } catch {
-              return null;
-            }
-          })
-        );
+      if (initialYearVals.length > 0) {
+        const firstBatch = await Promise.all(initialYearVals.map(fetchSeasonGameLog));
+        for (const r of firstBatch) {
+          if (r) collectedLogs.push(r);
+        }
+      }
 
-        split.recentGames = parseEspnOpponentGameLogs(
-          gamelogResponses.filter((r): r is EspnGameLogResponse => r !== null),
-          normOpp,
-          6
+      let recentGames = parseEspnOpponentGameLogs(collectedLogs, normOpp, 6);
+
+      // Pass 2: If fewer than 6 games found (e.g., player played FOR this opponent in recent years,
+      // changed conferences/teams, or missed games), walk any remaining split seasons with meetings
+      // and then older career seasons in batches until 6 games are gathered.
+      if (recentGames.length < 6) {
+        const splitSeasonsWithGames = new Set<string>(
+          split.bySeason
+            .map((s) => labelToYearVal.get(s.season))
+            .filter((v): v is string => Boolean(v))
         );
+        const splitCheckedYears = new Set<string>([
+          currentYearVal,
+          ...priorOptions.map((o) => o.value!).filter(Boolean),
+        ]);
+        const remainingYearVals = careerYearVals.filter((yr) => {
+          if (fetchedYears.has(yr)) return false;
+          if (splitSeasonsWithGames.has(yr)) return true;
+          if (splitCheckedYears.has(yr)) {
+            const opt = seasonOptions.find((o) => o.value === yr);
+            const label = opt?.displayValue;
+            const splitSucceeded = allSeasons.some((s) => s.seasonLabel === label);
+            return !splitSucceeded;
+          }
+          return true;
+        });
+
+        const BATCH_SIZE = 4;
+        for (let i = 0; i < remainingYearVals.length && recentGames.length < 6; i += BATCH_SIZE) {
+          const batchYears = remainingYearVals.slice(i, i + BATCH_SIZE);
+          const batchLogs = await Promise.all(batchYears.map(fetchSeasonGameLog));
+          for (const r of batchLogs) {
+            if (r) collectedLogs.push(r);
+          }
+          recentGames = parseEspnOpponentGameLogs(collectedLogs, normOpp, 6);
+        }
+      }
+
+      if (!split.hasHistory && recentGames.length > 0) {
+        split = buildOpponentSplitFromRecentGames(recentGames, espnId, normOpp);
       } else {
-        split.recentGames = [];
+        split.recentGames = recentGames;
       }
 
       opponentSplitCache.set(cacheKey, { fetchedAt: now, payload: split });
@@ -420,6 +479,8 @@ async function startServer() {
     }
   });
 
+  const httpServer = http.createServer(app);
+
   if (isProd) {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
@@ -427,10 +488,38 @@ async function startServer() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: hmrDisabled ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
+
+    if (hmrDisabled) {
+      // Vite 8's /@vite/client still creates a WebSocket transport on port 24678 even when
+      // hmr: false, causing WebSocket connection errors behind proxies. Swap the transport
+      // with a synchronous no-op so transport.connect() succeeds (preventing SendBeforeConnectError
+      // from dev plugins like vite-plugin-pwa) while keeping all client exports intact.
+      app.get('/@vite/client', async (_req, res, next) => {
+        try {
+          const transformed = await vite.transformRequest('/@vite/client');
+          if (!transformed?.code) return next();
+          const patched = transformed.code.replace(
+            /const transport = normalizeModuleRunnerTransport\(\(\(\) => \{[\s\S]*?\}\)\(\)\);/,
+            'const transport = normalizeModuleRunnerTransport({ connect() {}, disconnect() {}, send() {} });'
+          );
+          res
+            .status(200)
+            .set({ 'Content-Type': 'application/javascript; charset=utf-8' })
+            .end(patched);
+        } catch (err) {
+          next(err);
+        }
+      });
+    }
+
     app.use(vite.middlewares);
 
     app.use('*', async (req, res, next) => {
@@ -447,7 +536,7 @@ async function startServer() {
     });
   }
 
-  app.listen(port, '0.0.0.0', () => {
+  httpServer.listen(port, '0.0.0.0', () => {
     console.log(`Courtline server listening on http://localhost:${port}`);
   });
 }

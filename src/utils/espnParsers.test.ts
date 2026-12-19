@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   annotateBackToBackGames,
+  buildOpponentSplitFromRecentGames,
   computeTrueShootingPct,
   extractPlayerPlusMinusMap,
   filterScoreboardEventsForDate,
@@ -586,5 +587,179 @@ describe('ESPN NBA API Parsers', () => {
     assert.equal(pmMap['3945274'], 12);
     assert.equal(pmMap['1966'], -4);
     assert.equal(pmMap['9999'], undefined);
+  });
+
+  it('ignores Play In Regular Season and Preseason while capturing games played on prior teams across seasons', () => {
+    const names = [
+      'minutes',
+      'fieldGoalsMade-fieldGoalsAttempted',
+      'threePointFieldGoalsMade-threePointFieldGoalsAttempted',
+      'totalRebounds',
+      'assists',
+      'steals',
+      'blocks',
+      'turnovers',
+      'points',
+    ];
+
+    // Season with Play-In listed BEFORE Regular Season (the exact ESPN ordering that used to drop Regular Season)
+    const season2025 = {
+      names,
+      events: {
+        'playin-1': {
+          atVs: 'vs',
+          gameDate: '2025-04-16T00:00Z',
+          score: '105-98',
+          gameResult: 'W',
+          team: { abbreviation: 'DAL' },
+          opponent: { abbreviation: 'SAC' },
+        },
+        'reg-25-a': {
+          atVs: 'vs',
+          gameDate: '2025-04-01T00:00Z',
+          score: '113-109',
+          gameResult: 'W',
+          team: { abbreviation: 'DAL' },
+          opponent: { abbreviation: 'BKN' },
+        },
+        'reg-25-b': {
+          atVs: '@',
+          gameDate: '2025-03-24T00:00Z',
+          score: '120-101',
+          gameResult: 'W',
+          team: { abbreviation: 'DAL' },
+          opponent: { abbreviation: 'BKN' },
+        },
+        'pre-25': {
+          atVs: 'vs',
+          gameDate: '2024-10-10T00:00Z',
+          score: '110-100',
+          gameResult: 'W',
+          team: { abbreviation: 'LAL' },
+          opponent: { abbreviation: 'BKN' },
+        },
+      },
+      seasonTypes: [
+        {
+          displayName: '2024-25 Play In Regular Season',
+          categories: [
+            {
+              events: [{ eventId: 'playin-1', stats: ['35', '10-20', '1-3', '10', '3', '1', '2', '2', '24'] }],
+            },
+          ],
+        },
+        {
+          displayName: '2024-25 Regular Season',
+          categories: [
+            {
+              events: [
+                { eventId: 'reg-25-a', stats: ['34', '11-21', '1-4', '12', '4', '1', '3', '2', '28'] },
+                { eventId: 'reg-25-b', stats: ['32', '9-17', '0-2', '11', '3', '2', '2', '1', '22'] },
+              ],
+            },
+          ],
+        },
+        {
+          displayName: '2024-25 Preseason',
+          categories: [
+            {
+              events: [{ eventId: 'pre-25', stats: ['20', '6-10', '0-1', '6', '1', '0', '1', '1', '14'] }],
+            },
+          ],
+        },
+      ],
+    };
+
+    // Earlier season on a different team (LAL), also with Play-In listed before Regular Season
+    const season2024 = {
+      names,
+      events: {
+        'playin-24': {
+          atVs: '@',
+          gameDate: '2024-04-16T00:00Z',
+          score: '110-106',
+          gameResult: 'W',
+          team: { abbreviation: 'LAL' },
+          opponent: { abbreviation: 'NO' },
+        },
+        'reg-24-a': {
+          atVs: '@',
+          gameDate: '2024-03-31T00:00Z',
+          score: '116-104',
+          gameResult: 'W',
+          team: { abbreviation: 'LAL' },
+          opponent: { abbreviation: 'BKN' },
+        },
+        'reg-24-b': {
+          atVs: 'vs',
+          gameDate: '2024-01-20T00:00Z',
+          score: '130-112',
+          gameResult: 'L',
+          team: { abbreviation: 'LAL' },
+          opponent: { abbreviation: 'BKN' },
+        },
+      },
+      seasonTypes: [
+        {
+          displayName: '2023-24 Play In Regular Season',
+          categories: [
+            {
+              events: [{ eventId: 'playin-24', stats: ['38', '8-16', '0-1', '15', '2', '1', '3', '2', '20'] }],
+            },
+          ],
+        },
+        {
+          displayName: '2023-24 Regular Season',
+          categories: [
+            {
+              events: [
+                { eventId: 'reg-24-a', stats: ['36', '9-15', '1-2', '14', '3', '1', '3', '2', '24'] },
+                { eventId: 'reg-24-b', stats: ['35', '10-19', '0-2', '12', '4', '1', '2', '3', '26'] },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const games = parseEspnOpponentGameLogs([season2025, season2024], 'BKN', 6);
+    assert.equal(games.length, 4);
+    assert.deepEqual(
+      games.map((g) => `${g.gameId}:${g.team}`),
+      ['espn-reg-24-b:LAL', 'espn-reg-24-a:LAL', 'espn-reg-25-b:DAL', 'espn-reg-25-a:DAL']
+    );
+
+    // Preseason-only log should not emit preseason games
+    const preseasonOnly = {
+      names,
+      events: {
+        'pre-only': {
+          atVs: 'vs',
+          gameDate: '2026-10-12T00:00Z',
+          score: '131-122',
+          gameResult: 'W',
+          team: { abbreviation: 'WSH' },
+          opponent: { abbreviation: 'BKN' },
+        },
+      },
+      seasonTypes: [
+        {
+          displayName: '2026-27 Preseason',
+          categories: [
+            {
+              events: [{ eventId: 'pre-only', stats: ['22', '5-12', '2-5', '2', '7', '1', '0', '2', '15'] }],
+            },
+          ],
+        },
+      ],
+    };
+    assert.equal(parseEspnOpponentGameLogs([preseasonOnly], 'BKN', 6).length, 0);
+
+    // Fallback split summary from prior-team games
+    const fallbackSplit = buildOpponentSplitFromRecentGames(games, '6583', 'BKN');
+    assert.equal(fallbackSplit.hasHistory, true);
+    assert.equal(fallbackSplit.gamesPlayed, 4);
+    assert.equal(fallbackSplit.ppg, 25.0);
+    assert.equal(fallbackSplit.recentGames?.length, 4);
   });
 });

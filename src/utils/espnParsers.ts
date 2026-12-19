@@ -436,7 +436,8 @@ export interface EspnGameLogResponse {
       gameDate?: string;
       score?: string;
       gameResult?: string;
-      opponent?: { abbreviation?: string };
+      team?: { abbreviation?: string; slug?: string };
+      opponent?: { abbreviation?: string; slug?: string };
     }
   >;
   seasonTypes?: {
@@ -517,6 +518,37 @@ export function annotateBackToBackGames(chronologicalGames: GameLogEntry[]): Gam
   });
 }
 
+function selectRegularSeasonTypes(
+  seasonTypes: EspnGameLogResponse['seasonTypes']
+): NonNullable<EspnGameLogResponse['seasonTypes']> {
+  if (!seasonTypes || seasonTypes.length === 0) return [];
+
+  // Explicitly exclude Play-In ("Play In Regular Season"), Preseason, and Postseason
+  const regularOnly = seasonTypes.filter((st) => {
+    const name = (st.displayName ?? '').toLowerCase();
+    return (
+      name.includes('regular') &&
+      !name.includes('play in') &&
+      !name.includes('play-in') &&
+      !name.includes('preseason') &&
+      !name.includes('postseason')
+    );
+  });
+  if (regularOnly.length > 0) return regularOnly;
+
+  // Fallback only for unlabeled seasonTypes (e.g. minimal fixtures); never pull Preseason/Play-In/Postseason
+  const unlabeled = seasonTypes.filter((st) => {
+    const name = (st.displayName ?? '').toLowerCase();
+    return (
+      !name.includes('preseason') &&
+      !name.includes('postseason') &&
+      !name.includes('play in') &&
+      !name.includes('play-in')
+    );
+  });
+  return unlabeled.length > 0 ? [unlabeled[0]] : [];
+}
+
 function extractRawGameLogEntries(
   raw: EspnGameLogResponse,
   includeYear = false
@@ -529,15 +561,14 @@ function extractRawGameLogEntries(
   names.forEach((n, idx) => idxMap.set(n, idx));
 
   const rawEvents: { eventId: string; stats: string[] }[] = [];
-  // Prefer Regular Season (first seasonType)
-  const primarySeasonType =
-    raw.seasonTypes?.find((st) => st.displayName?.toLowerCase().includes('regular')) ??
-    raw.seasonTypes?.[0];
+  const regularSeasonTypes = selectRegularSeasonTypes(raw.seasonTypes);
 
-  for (const cat of primarySeasonType?.categories ?? []) {
-    for (const ev of cat.events ?? []) {
-      if (ev.eventId && Array.isArray(ev.stats)) {
-        rawEvents.push({ eventId: ev.eventId, stats: ev.stats });
+  for (const st of regularSeasonTypes) {
+    for (const cat of st.categories ?? []) {
+      for (const ev of cat.events ?? []) {
+        if (ev.eventId && Array.isArray(ev.stats)) {
+          rawEvents.push({ eventId: ev.eventId, stats: ev.stats });
+        }
       }
     }
   }
@@ -558,12 +589,17 @@ function extractRawGameLogEntries(
     const [tpm, tpa] = parseMadeAttempted(
       get('threePointFieldGoalsMade-threePointFieldGoalsAttempted')
     );
+    const rawTeamCode = meta?.team?.abbreviation || meta?.team?.slug
+      ? normalizeEspnTeamCode(meta?.team?.abbreviation, meta?.team?.slug)
+      : undefined;
+    const playerTeam = rawTeamCode && NBA_TEAMS[rawTeamCode] ? rawTeamCode : undefined;
 
     entries.push({
       gameId: `espn-${ev.eventId}`,
       date: formatShortDate(meta?.gameDate, includeYear),
       gameDateIso: meta?.gameDate,
-      opponent: normalizeEspnTeamCode(meta?.opponent?.abbreviation),
+      team: playerTeam,
+      opponent: normalizeEspnTeamCode(meta?.opponent?.abbreviation, meta?.opponent?.slug),
       home: meta?.atVs === 'vs',
       result: meta?.gameResult === 'L' ? 'L' : 'W',
       score: meta?.score ?? '—',
@@ -635,10 +671,8 @@ export function parseEspnOpponentGameLogs(
   const seen = new Set<string>();
 
   for (const raw of seasonLogs) {
-    if (collected.length >= maxGames) break;
     const { entries } = extractRawGameLogEntries(raw, true);
     for (const entry of entries) {
-      if (collected.length >= maxGames) break;
       if (entry.opponent !== targetOpp) continue;
       if (seen.has(entry.gameId)) continue;
       seen.add(entry.gameId);
@@ -646,8 +680,13 @@ export function parseEspnOpponentGameLogs(
     }
   }
 
-  // Return in chronological order (oldest -> newest) for left-to-right charts
-  return collected.reverse();
+  // Sort chronologically (oldest -> newest) when timestamps exist so games across teams/seasons are always ordered accurately
+  const hasAllDates = collected.every((g) => g.gameDateIso && !Number.isNaN(Date.parse(g.gameDateIso)));
+  const chronological = hasAllDates
+    ? [...collected].sort((a, b) => Date.parse(a.gameDateIso!) - Date.parse(b.gameDateIso!))
+    : [...collected].reverse();
+
+  return chronological.slice(-maxGames);
 }
 
 export interface EspnScoreboardCompetitor {
@@ -1200,5 +1239,117 @@ export function parseEspnOpponentSplits(
     per,
     bySeason,
     source: 'espn',
+  };
+}
+
+export function buildOpponentSplitFromRecentGames(
+  games: GameLogEntry[],
+  espnId: string,
+  opponentCode: string
+): OpponentHistoricalSplit {
+  const targetOpp = normalizeEspnTeamCode(opponentCode);
+  const matching = games.filter((g) => g.opponent === targetOpp);
+  if (matching.length === 0) {
+    return {
+      espnId,
+      opponent: targetOpp,
+      hasHistory: false,
+      gamesPlayed: 0,
+      seasonsSpan: 'No games logged',
+      mpg: 0,
+      ppg: 0,
+      rpg: 0,
+      apg: 0,
+      spg: 0,
+      bpg: 0,
+      tov: 0,
+      fgPct: 0,
+      threePct: 0,
+      tpm: 0,
+      ftPct: 0,
+      tsPct: 0,
+      per: 0,
+      bySeason: [],
+      recentGames: [],
+      source: 'none',
+    };
+  }
+
+  const count = matching.length;
+  const totals = matching.reduce(
+    (acc, g) => ({
+      min: acc.min + g.min,
+      pts: acc.pts + g.pts,
+      reb: acc.reb + g.reb,
+      ast: acc.ast + g.ast,
+      stl: acc.stl + g.stl,
+      blk: acc.blk + g.blk,
+      tov: acc.tov + g.tov,
+      fgm: acc.fgm + g.fgm,
+      fga: acc.fga + g.fga,
+      tpm: acc.tpm + g.tpm,
+      tpa: acc.tpa + g.tpa,
+    }),
+    { min: 0, pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, tov: 0, fgm: 0, fga: 0, tpm: 0, tpa: 0 }
+  );
+
+  const mpg = round1(totals.min / count);
+  const ppg = round1(totals.pts / count);
+  const rpg = round1(totals.reb / count);
+  const apg = round1(totals.ast / count);
+  const spg = round1(totals.stl / count);
+  const bpg = round1(totals.blk / count);
+  const tov = round1(totals.tov / count);
+  const avgFgm = totals.fgm / count;
+  const avgFga = totals.fga / count;
+  const avgTpm = round1(totals.tpm / count);
+  const fgPct = totals.fga > 0 ? round1((totals.fgm / totals.fga) * 100) : 0;
+  const threePct = totals.tpa > 0 ? round1((totals.tpm / totals.tpa) * 100) : 0;
+  const estFtm = Math.max(0, totals.pts - totals.fgm * 2 - totals.tpm) / count;
+  const estFta = estFtm > 0 ? estFtm / 0.8 : 0;
+  const tsPct = computeTrueShootingPct(ppg, avgFga, estFta);
+  const per = estimatePer({
+    mpg,
+    ppg,
+    rpg,
+    apg,
+    spg,
+    bpg,
+    tov,
+    fgm: avgFgm,
+    fga: avgFga,
+    ftm: estFtm,
+    fta: estFta,
+  });
+
+  const firstDate = matching[0]?.date;
+  const lastDate = matching[matching.length - 1]?.date;
+  const seasonsSpan =
+    firstDate && lastDate && firstDate !== lastDate
+      ? `${firstDate} – ${lastDate}`
+      : firstDate || `Last ${count}g`;
+
+  return {
+    espnId,
+    opponent: targetOpp,
+    hasHistory: true,
+    gamesPlayed: count,
+    seasonsSpan,
+    mpg,
+    ppg,
+    rpg,
+    apg,
+    spg,
+    bpg,
+    tov,
+    fgPct,
+    threePct,
+    tpm: avgTpm,
+    ftPct: estFta > 0 ? round1((estFtm / estFta) * 100) : 0,
+    tsPct,
+    per,
+    bySeason: [],
+    recentGames: matching.slice(-6),
+    source: 'gamelog',
   };
 }

@@ -18,7 +18,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Bookmark, RotateCcw, Trash2 } from 'lucide-react';
+import { Bookmark, Trash2 } from 'lucide-react';
 import { NBA_TEAMS, NBA_TEAM_LIST } from '../data/nbaTeams';
 import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import type {
@@ -36,10 +36,15 @@ import {
   computeOpponentSplitFromGameLog,
   computeRadarScoresForSummaries,
   computeRecentGamesSummary,
+  FORM_METRIC_ORDER,
+  formatCombinedFormAvgLabel,
   getEffectiveMatchupStats,
   getLastOpponentGames,
+  getRecentGamesMetricAverage,
   getScopedStats,
   METRIC_LABELS,
+  toggleFormMetric,
+  type FormMetricKey,
   type HistoricalFormPoint,
 } from '../utils/nbaAnalytics';
 import { CenteredChartInspector } from './CenteredChartInspector';
@@ -62,11 +67,11 @@ interface PlayerCompareStudioProps {
 }
 
 const COMPARE_METRICS: TrendMetricKey[] = ['ppg', 'rpg', 'apg', 'tsPct', 'threePct', 'per'];
-const FORM_METRICS: { key: 'pts' | 'reb' | 'ast' | 'tpm'; label: string }[] = [
-  { key: 'pts', label: 'Points' },
-  { key: 'reb', label: 'Rebounds' },
-  { key: 'ast', label: 'Assists' },
-  { key: 'tpm', label: '3PT' },
+const FORM_METRICS: { key: FormMetricKey; label: string; shortLabel: string }[] = [
+  { key: 'pts', label: 'Points', shortLabel: 'PTS' },
+  { key: 'reb', label: 'Rebounds', shortLabel: 'REB' },
+  { key: 'ast', label: 'Assists', shortLabel: 'AST' },
+  { key: 'tpm', label: '3PT', shortLabel: '3PT' },
 ];
 
 function formatSignedDelta(delta: number | null, unit = ''): string {
@@ -81,7 +86,6 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
   isLoadingHistory = false,
   focusPlayer,
   focusMatchup,
-  isLoadingMatchup = false,
   savedComparisons,
   isDark,
   isSignedIn,
@@ -93,7 +97,7 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
   const isMobile = useIsMobileViewport();
   const [baselineScope, setBaselineScope] = useState<'season' | 'career'>('season');
   const [customOpponent, setCustomOpponent] = useState<string | null>(null);
-  const [formMetric, setFormMetric] = useState<'pts' | 'reb' | 'ast' | 'tpm'>('pts');
+  const [selectedFormMetrics, setSelectedFormMetrics] = useState<FormMetricKey[]>(['pts']);
   const [chartMode, setChartMode] = useState<'bars' | 'trend'>('bars');
   const [trendMetric, setTrendMetric] = useState<TrendMetricKey>('ppg');
   const [presetName, setPresetName] = useState('');
@@ -126,10 +130,6 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
     }
     return NBA_TEAM_LIST.find((t) => t.tricode !== focusPlayer?.team)?.tricode ?? 'BOS';
   }, [customOpponent, focusMatchup, focusPlayer?.team]);
-
-  const isUsingScheduledMatchup = Boolean(
-    focusMatchup && activeOpponent === focusMatchup.opponent
-  );
 
   // Fetch live multi-season ESPN split for focusPlayer vs activeOpponent
   useEffect(() => {
@@ -194,10 +194,15 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
     [focusPlayer, activeSplit, baselineScope]
   );
 
-  // Last 6 historical games of focusPlayer vs activeOpponent (fetched across seasons from ESPN)
+  // Last 6 historical games of focusPlayer vs activeOpponent (fetched across seasons & prior teams from ESPN)
   const last6Games = useMemo(
     () => (focusPlayer ? getLastOpponentGames(focusPlayer, activeOpponent, activeSplit, 6) : []),
     [focusPlayer, activeOpponent, activeSplit]
+  );
+
+  const hasPriorTeamGames = useMemo(
+    () => last6Games.some((g) => Boolean(g.team && focusPlayer?.team && g.team !== focusPlayer.team)),
+    [last6Games, focusPlayer?.team]
   );
 
   const last6Summary = useMemo(
@@ -208,23 +213,38 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
     [focusPlayer, last6Games]
   );
 
-  const last6Baseline = useMemo(() => {
-    if (!baselineStats) return 0;
-    switch (formMetric) {
-      case 'pts':
-        return baselineStats.ppg;
-      case 'reb':
-        return baselineStats.rpg;
-      case 'ast':
-        return baselineStats.apg;
-      case 'tpm':
-        return baselineStats.tpm;
-    }
-  }, [baselineStats, formMetric]);
+  const orderedSelectedFormMetrics = useMemo<FormMetricKey[]>(
+    () => FORM_METRIC_ORDER.filter((key) => selectedFormMetrics.includes(key)),
+    [selectedFormMetrics]
+  );
+  const isSingleFormMetric = orderedSelectedFormMetrics.length === 1;
+  const isAllFormMetrics = orderedSelectedFormMetrics.length === FORM_METRIC_ORDER.length;
+  const primaryFormMetric: FormMetricKey = orderedSelectedFormMetrics[0] ?? 'pts';
+
+  const last6Baselines = useMemo<Record<FormMetricKey, number>>(
+    () => ({
+      pts: getRecentGamesMetricAverage(last6Summary, 'pts'),
+      reb: getRecentGamesMetricAverage(last6Summary, 'reb'),
+      ast: getRecentGamesMetricAverage(last6Summary, 'ast'),
+      tpm: getRecentGamesMetricAverage(last6Summary, 'tpm'),
+    }),
+    [last6Summary]
+  );
+
+  const last6Baseline = last6Baselines[primaryFormMetric];
+  const combinedLast6Baseline = useMemo(
+    () =>
+      Math.round(
+        orderedSelectedFormMetrics.reduce((sum, key) => sum + last6Baselines[key], 0) * 10
+      ) / 10,
+    [orderedSelectedFormMetrics, last6Baselines]
+  );
+
+  const last6BaselineLabel = `L${last6Games.length || 6} Historical Avg`;
 
   const last6ChartData = useMemo(
-    () => buildHistoricalFormSeries(last6Games, formMetric, last6Baseline),
-    [last6Games, formMetric, last6Baseline]
+    () => buildHistoricalFormSeries(last6Games, primaryFormMetric, last6Baseline),
+    [last6Games, primaryFormMetric, last6Baseline]
   );
 
   const last6ChartLookup = useMemo(() => {
@@ -285,23 +305,6 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
     ]);
   }, [vsTeamStats, baselineStats]);
 
-  // Focus player selector choices (top 150 active players by PPG + currently selected player)
-  const focusPlayerChoices = useMemo(
-    () => [...players].sort((a, b) => b.seasonStats.ppg - a.seasonStats.ppg).slice(0, 150),
-    [players]
-  );
-
-  // Opponent team choices (all 29 opposing franchises, with current/next game opponent first)
-  const opponentTeamChoices = useMemo(() => {
-    const others = NBA_TEAM_LIST.filter((t) => t.tricode !== focusPlayer?.team);
-    if (!focusMatchup?.opponent) return others;
-    return [...others].sort((a, b) => {
-      if (a.tricode === focusMatchup.opponent) return -1;
-      if (b.tricode === focusMatchup.opponent) return 1;
-      return a.city.localeCompare(b.city);
-    });
-  }, [focusPlayer?.team, focusMatchup?.opponent]);
-
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     if (!focusPlayer) return;
@@ -348,9 +351,54 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
   const homeTickColor = isDark ? '#38BDF8' : '#0369A1';
   const awayTickColor = isDark ? '#FBBF24' : '#B45309';
   const opponentTickColor = isDark ? '#E2E8F0' : '#0F172A';
-  const selectedFormMetricLabel = FORM_METRICS.find((m) => m.key === formMetric)?.label ?? 'Points';
+  const ptsBarFill = '#EA580C';
+  const rebBarFill = isDark ? '#38BDF8' : '#0284C7';
+  const astBarFill = isDark ? '#10B981' : '#059669';
+  const tpmBarFill = isDark ? '#A855F7' : '#7C3AED';
+  const formMetricColors: Record<FormMetricKey, string> = {
+    pts: ptsBarFill,
+    reb: rebBarFill,
+    ast: astBarFill,
+    tpm: tpmBarFill,
+  };
+  const selectedFormMetricLabel = FORM_METRICS.find((m) => m.key === primaryFormMetric)?.label ?? 'Points';
   const selectedColumnTint = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.06)';
   const selectedBarStroke = isDark ? '#F8FAFC' : '#0F172A';
+
+  const renderLast6BarSegment =
+    (segment: FormMetricKey, fillColor: string) =>
+    (shapeProps: {
+      x?: number;
+      y?: number;
+      width?: number;
+      height?: number;
+      payload?: HistoricalFormPoint;
+    }) => {
+      const { x = 0, y = 0, width = 0, height = 0, payload } = shapeProps;
+      if (!payload || width <= 0 || height <= 0) {
+        return <g />;
+      }
+
+      const activeNonZero = orderedSelectedFormMetrics.filter((m) => payload[m] > 0);
+      const isTop = activeNonZero[activeNonZero.length - 1] === segment;
+      const isDimmed = Boolean(selectedLast6Key && payload.key !== selectedLast6Key);
+      const opacity = isDimmed ? 0.42 : 1;
+      const r = isTop ? Math.min(4, width / 2, height) : 0;
+
+      const fillPath = isTop
+        ? `M ${x},${y + height} L ${x},${y + r} Q ${x},${y} ${x + r},${y} L ${x + width - r},${y} Q ${x + width},${y} ${x + width},${y + r} L ${x + width},${y + height} Z`
+        : `M ${x},${y} L ${x + width},${y} L ${x + width},${y + height} L ${x},${y + height} Z`;
+
+      return (
+        <path
+          d={fillPath}
+          fill={fillColor}
+          opacity={opacity}
+          data-compare-form-bar-metric={segment}
+          data-compare-form-bar-key={payload.key}
+        />
+      );
+    };
 
   useEffect(() => {
     setSelectedLast6Key(null);
@@ -359,8 +407,10 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
   }, [activeOpponent]);
 
   useEffect(() => {
-    setSelectedLast6Key(null);
-  }, [formMetric]);
+    if (selectedFormMetrics.length === 0) {
+      setSelectedLast6Key(null);
+    }
+  }, [selectedFormMetrics.length]);
 
   useEffect(() => {
     setSelectedSeasonTrend(null);
@@ -394,60 +444,23 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
   const playerTeamInfo = NBA_TEAMS[focusPlayer.team];
   const oppTeamInfo = NBA_TEAMS[activeOpponent];
   const playerLastName = focusPlayer.name.split(' ').slice(-1)[0];
-  const ptsRow = comparisonRows.find((r) => r.key === 'ppg');
-  const rebRow = comparisonRows.find((r) => r.key === 'rpg');
-  const astRow = comparisonRows.find((r) => r.key === 'apg');
-  const tsRow = comparisonRows.find((r) => r.key === 'tsPct');
 
   return (
-    <div className="space-y-6">
-      {/* Header + Baseline Switcher */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-        <div>
-          <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white">
-            Player vs Team Matchup
-          </h1>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Selected player profile, last 6 games historical form, and multi-season splits against their upcoming opponent.
-          </p>
-        </div>
-
-        <div
-          role="group"
-          aria-label="Baseline comparison scope"
-          className="inline-flex shrink-0 items-center p-1 rounded-lg bg-slate-200/80 dark:bg-white/5 border border-slate-200 dark:border-white/10 self-start"
-        >
-          <button
-            type="button"
-            onClick={() => setBaselineScope('season')}
-            aria-pressed={baselineScope === 'season'}
-            className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-              baselineScope === 'season'
-                ? 'bg-[#EA580C] text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            vs {seasonLabel} Avg
-          </button>
-          <button
-            type="button"
-            onClick={() => setBaselineScope('career')}
-            aria-pressed={baselineScope === 'career'}
-            className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-              baselineScope === 'career'
-                ? 'bg-[#EA580C] text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            vs Career Avg
-          </button>
-        </div>
+    <div className="space-y-3 sm:space-y-4">
+      {/* Header */}
+      <div>
+        <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight leading-tight text-slate-900 dark:text-white">
+          Player vs Team Matchup
+        </h1>
+        <p className="mt-0.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-snug">
+          Game history &amp; opponent splits.
+        </p>
       </div>
 
-      {/* First Window: Selected Player Profile & Last 6 Games Historical Form (mirrors Players tab detail modal) */}
+      {/* First Window: Selected Player Profile & Last 6 Games History */}
       <section className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] overflow-hidden">
-        {/* Player Identity Header + Player / Opponent Selectors */}
-        <div className="px-4 sm:px-5 py-4 border-b border-slate-200 dark:border-white/10 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+        {/* Player Identity Header + Season Avg Summary Window (matches Players tab) */}
+        <div className="px-3.5 sm:px-5 py-2.5 sm:py-3.5 border-b border-slate-200 dark:border-white/10 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 sm:gap-3.5">
           <div className="flex items-center gap-3.5 min-w-0">
             <button
               type="button"
@@ -474,89 +487,88 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
-              <label
-                htmlFor="compare-focus-player"
-                className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap"
-              >
-                Player:
-              </label>
-              <select
-                id="compare-focus-player"
-                value={focusPlayer.id}
-                onChange={(e) => {
-                  if (e.target.value) onSelectFocusPlayer(e.target.value);
-                }}
-                className="min-h-[40px] max-w-[215px] px-2.5 rounded-lg border border-slate-200 dark:border-white/12 bg-slate-50 dark:bg-[#0B0F14] text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#EA580C]"
-              >
-                {!focusPlayerChoices.some((p) => p.id === focusPlayer.id) && (
-                  <option value={focusPlayer.id}>
-                    {focusPlayer.name} ({focusPlayer.team} · {focusPlayer.position})
-                  </option>
-                )}
-                {focusPlayerChoices.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.team} · {p.position})
-                  </option>
-                ))}
-              </select>
+          <div
+            data-testid="matchup-season-avg-card"
+            className="w-full lg:w-[460px] xl:w-[510px] shrink-0 h-[94px] sm:h-[96px] rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-[#0B0F14]/70 px-3 sm:px-3.5 py-2 flex flex-col justify-center gap-1"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap leading-none">
+                {seasonLabel} Avg
+              </p>
+              <span className="text-[10px] sm:text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500 whitespace-nowrap leading-none">
+                {focusPlayer.seasonStats.gp} GP
+              </span>
             </div>
 
-            <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
-              <label
-                htmlFor="compare-opponent-team"
-                className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap"
-              >
-                Opponent:
-              </label>
-              <select
-                id="compare-opponent-team"
-                value={activeOpponent}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  if (focusMatchup && next === focusMatchup.opponent) {
-                    setCustomOpponent(null);
-                  } else {
-                    setCustomOpponent(next);
-                  }
-                }}
-                className="min-h-[40px] max-w-[225px] px-2.5 rounded-lg border border-slate-200 dark:border-white/12 bg-slate-50 dark:bg-[#0B0F14] text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#EA580C]"
-              >
-                {opponentTeamChoices.map((t) => {
-                  const isNext = focusMatchup?.opponent === t.tricode;
-                  const tag = isNext
-                    ? focusMatchup?.status === 'live'
-                      ? ' (Live Now)'
-                      : ' (Next Game)'
-                    : '';
-                  return (
-                    <option key={t.tricode} value={t.tricode}>
-                      {t.tricode} — {t.city} {t.name}
-                      {tag}
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
+            <div className="grid grid-cols-12 items-center gap-2">
+              {/* Season Averages: PPG / RPG / APG */}
+              <div className="col-span-8 grid grid-cols-3 gap-1.5 sm:gap-2 font-mono tabular-nums">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-sans font-medium text-slate-500 dark:text-slate-400 leading-none">
+                    PPG
+                  </p>
+                  <p className="mt-1 text-lg sm:text-xl font-bold text-slate-900 dark:text-white leading-none">
+                    {focusPlayer.seasonStats.ppg.toFixed(1)}
+                  </p>
+                  <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap leading-none">
+                    Car {focusPlayer.careerStats.ppg.toFixed(1)}
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[10px] font-sans font-medium text-slate-500 dark:text-slate-400 leading-none">
+                    RPG
+                  </p>
+                  <p className="mt-1 text-lg sm:text-xl font-bold text-slate-900 dark:text-white leading-none">
+                    {focusPlayer.seasonStats.rpg.toFixed(1)}
+                  </p>
+                  <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap leading-none">
+                    Car {focusPlayer.careerStats.rpg.toFixed(1)}
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[10px] font-sans font-medium text-slate-500 dark:text-slate-400 leading-none">
+                    APG
+                  </p>
+                  <p className="mt-1 text-lg sm:text-xl font-bold text-slate-900 dark:text-white leading-none">
+                    {focusPlayer.seasonStats.apg.toFixed(1)}
+                  </p>
+                  <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap leading-none">
+                    Car {focusPlayer.careerStats.apg.toFixed(1)}
+                  </p>
+                </div>
+              </div>
 
-            {customOpponent && focusMatchup && (
-              <button
-                type="button"
-                onClick={() => setCustomOpponent(null)}
-                className="min-h-[40px] px-3 rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-white/5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#EA580C] hover:text-[#EA580C] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              {/* Efficiency: True Shooting with 3PT% and FG% underneath */}
+              <div
+                data-testid="matchup-efficiency-card"
+                className="col-span-4 border-l border-slate-200 dark:border-white/10 pl-2.5 sm:pl-3 font-mono tabular-nums min-w-0"
               >
-                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                Reset to Next Game
-              </button>
-            )}
+                <p className="text-[10px] font-sans font-medium text-slate-500 dark:text-slate-400 leading-none truncate">
+                  <span className="sm:hidden">TS%</span>
+                  <span className="hidden sm:inline">True Shooting</span>
+                </p>
+                <p className="mt-0.5 text-lg sm:text-xl font-bold text-slate-900 dark:text-white leading-none">
+                  {focusPlayer.seasonStats.tsPct.toFixed(1)}%
+                </p>
+                <div className="mt-1 space-y-0.5 text-[10px] sm:text-[10.5px] font-semibold text-slate-600 dark:text-slate-300 leading-none">
+                  <p className="whitespace-nowrap">
+                    <span className="text-slate-500 dark:text-slate-400 font-medium">3PT%</span>{' '}
+                    {focusPlayer.seasonStats.threePct.toFixed(1)}%
+                  </p>
+                  <p className="whitespace-nowrap">
+                    <span className="text-slate-500 dark:text-slate-400 font-medium">FG%</span>{' '}
+                    {focusPlayer.seasonStats.fgPct.toFixed(1)}%
+                  </p>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
-        <div className="p-4 sm:p-5 space-y-5">
+        <div className="px-3.5 sm:px-5 pt-2.5 pb-4 sm:pt-3.5 sm:pb-5 space-y-3.5 sm:space-y-4">
           {/* Live Game Callout (if active tonight) */}
           {focusPlayer.liveBox && (
-            <div className="rounded-lg border border-[#EA580C]/35 bg-slate-50/70 dark:bg-[#0B0F14]/70 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="rounded-lg border border-[#EA580C]/35 bg-slate-50/70 dark:bg-[#0B0F14]/70 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div>
                 <p className="text-xs font-mono font-semibold text-[#EA580C]">
                   Live Tonight · {focusPlayer.liveBox.quarter} {focusPlayer.liveBox.clock} vs {focusPlayer.liveBox.opponent}
@@ -591,40 +603,23 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
             </div>
           )}
 
-          {/* Season vs Career Summary Strip (exact match with PlayerDetailModal) */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-            {[
-              { label: `${seasonLabel} PPG`, val: focusPlayer.seasonStats.ppg.toFixed(1), sub: `Career ${focusPlayer.careerStats.ppg.toFixed(1)}` },
-              { label: `${seasonLabel} RPG`, val: focusPlayer.seasonStats.rpg.toFixed(1), sub: `Career ${focusPlayer.careerStats.rpg.toFixed(1)}` },
-              { label: `${seasonLabel} APG`, val: focusPlayer.seasonStats.apg.toFixed(1), sub: `Career ${focusPlayer.careerStats.apg.toFixed(1)}` },
-              { label: 'True Shooting', val: `${focusPlayer.seasonStats.tsPct.toFixed(1)}%`, sub: `FG ${focusPlayer.seasonStats.fgPct.toFixed(1)}%` },
-              { label: 'PER', val: focusPlayer.seasonStats.per.toFixed(1), sub: `USG ${focusPlayer.seasonStats.usgPct.toFixed(1)}%` },
-              { label: 'Career Points', val: focusPlayer.careerPointsTotal.toLocaleString(), sub: `High ${focusPlayer.careerHighPts} pts` },
-            ].map((item) => (
-              <div
-                key={item.label}
-                className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-[#0B0F14]/70 p-3"
-              >
-                <p className="text-xs text-slate-500 dark:text-slate-400">{item.label}</p>
-                <p className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
-                  {item.val}
-                </p>
-                <p className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                  {item.sub}
-                </p>
-              </div>
-            ))}
-          </div>
-
-          {/* Last 6 Games vs Opponent Team Historical Form (Green/Red Chart + 6-Game Box Score Log) */}
-          <div className="pt-4 border-t border-slate-100 dark:border-white/8 space-y-3.5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          {/* Last 6 Games vs Opponent Team History (Chart + 6-Game Box Score Log) */}
+          <div
+            className={`${
+              focusPlayer.liveBox ? 'pt-3 border-t border-slate-100 dark:border-white/8 ' : ''
+            }space-y-2.5 sm:space-y-3`}
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3">
               <div>
-                <h3 className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-white">
-                  Last {last6Games.length || 6} Games vs {activeOpponent} Historical Form
+                <h3 className="font-display text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
+                  Last {last6Games.length || 6} Games vs {activeOpponent} History
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Dashed line marks {baselineLabel} ({last6Baseline.toFixed(1)})
+                <p className="mt-0.5 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 leading-snug">
+                  {isSingleFormMetric
+                    ? `Dashed line marks ${last6BaselineLabel} (${last6Baseline.toFixed(1)})`
+                    : orderedSelectedFormMetrics.length > 1
+                      ? formatCombinedFormAvgLabel(orderedSelectedFormMetrics, combinedLast6Baseline)
+                      : 'Toggle any stat below to display on chart'}
                   {last6Games.length > 0 && last6Summary && (
                     <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
                       {' '}
@@ -636,59 +631,124 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                 </p>
               </div>
 
-              <div role="group" aria-label="Last 6 games metric" className="flex flex-wrap gap-1">
-                {FORM_METRICS.map((m) => (
-                  <button
-                    key={m.key}
-                    type="button"
-                    onClick={() => setFormMetric(m.key)}
-                    aria-pressed={formMetric === m.key}
-                    className={`min-h-[34px] px-2.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                      formMetric === m.key
-                        ? 'bg-slate-900 dark:bg-white text-white dark:text-[#0B0F14]'
-                        : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                ))}
+              <div role="group" aria-label="Last 6 games stats" className="flex flex-wrap gap-1">
+                {FORM_METRICS.map((m) => {
+                  const isActive = selectedFormMetrics.includes(m.key);
+                  return (
+                    <button
+                      key={m.key}
+                      type="button"
+                      onClick={() => setSelectedFormMetrics((prev) => toggleFormMetric(prev, m.key))}
+                      aria-pressed={isActive}
+                      data-testid={`compare-form-metric-toggle-${m.key}`}
+                      className={`min-h-[34px] px-2 sm:px-2.5 text-[11px] sm:text-xs font-semibold rounded-md transition-colors whitespace-nowrap inline-flex items-center gap-1 sm:gap-1.5 ${
+                        isActive
+                          ? 'bg-slate-900 dark:bg-white text-white dark:text-[#0B0F14]'
+                          : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <span
+                        className="inline-block w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full shrink-0"
+                        style={{
+                          backgroundColor: formMetricColors[m.key],
+                          opacity: isActive ? 1 : 0.45,
+                        }}
+                        aria-hidden="true"
+                      />
+                      {m.label}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedFormMetrics(isAllFormMetrics ? ['pts'] : [...FORM_METRIC_ORDER])
+                  }
+                  aria-pressed={isAllFormMetrics}
+                  aria-label={isAllFormMetrics ? 'Reset to Points only' : 'Toggle all 4 stats on'}
+                  data-testid="compare-form-metric-toggle-all"
+                  className={`min-h-[34px] px-2 sm:px-2.5 text-[11px] sm:text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                    isAllFormMetrics
+                      ? 'bg-[#EA580C] text-white'
+                      : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  All
+                </button>
               </div>
             </div>
 
             {last6ChartData.length > 0 ? (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-                {/* Left: Green/Red Bar Chart vs Season Average */}
+                {/* Left: Single-Stat Green/Red or Multi-Stat Stacked Bar Chart vs L6 Historical Average */}
                 <div className="lg:col-span-5 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[10px] sm:text-[11px] font-mono text-slate-600 dark:text-slate-400">
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                      <span className="inline-flex items-center gap-1.5">
-                        <span
-                          className="inline-block w-2.5 h-2.5 rounded-xs"
-                          style={{ backgroundColor: aboveBarFill }}
-                          aria-hidden="true"
-                        />
-                        <span className="text-slate-800 dark:text-slate-200 font-semibold">
-                          Above ({last6AboveCount})
+                      {isSingleFormMetric ? (
+                        <>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span
+                              className="inline-block w-2.5 h-2.5 rounded-xs"
+                              style={{ backgroundColor: aboveBarFill }}
+                              aria-hidden="true"
+                            />
+                            <span className="text-slate-800 dark:text-slate-200 font-semibold">
+                              Above ({last6AboveCount})
+                            </span>
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span
+                              className="inline-block w-2.5 h-2.5 rounded-xs"
+                              style={{ backgroundColor: belowBarFill }}
+                              aria-hidden="true"
+                            />
+                            <span className="text-slate-800 dark:text-slate-200 font-semibold">
+                              Below ({last6BelowCount})
+                            </span>
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span
+                              className="inline-block w-3.5 border-t-2 border-dashed"
+                              style={{ borderColor: avgLineStroke }}
+                              aria-hidden="true"
+                            />
+                            <span>L{last6Games.length || 6} Avg ({last6Baseline.toFixed(1)})</span>
+                          </span>
+                        </>
+                      ) : orderedSelectedFormMetrics.length > 1 ? (
+                        <>
+                          {orderedSelectedFormMetrics.map((metricKey) => {
+                            const meta = FORM_METRICS.find((g) => g.key === metricKey)!;
+                            return (
+                              <span key={metricKey} className="inline-flex items-center gap-1.5">
+                                <span
+                                  className="inline-block w-2.5 h-2.5 rounded-xs"
+                                  style={{ backgroundColor: formMetricColors[metricKey] }}
+                                  aria-hidden="true"
+                                />
+                                <span className="text-slate-800 dark:text-slate-200 font-semibold">
+                                  {isMobile ? meta.shortLabel : meta.label}
+                                </span>
+                                <span className="text-slate-500 dark:text-slate-400">
+                                  ({last6Baselines[metricKey].toFixed(1)})
+                                </span>
+                              </span>
+                            );
+                          })}
+                          <span className="inline-flex items-center gap-1.5">
+                            <span
+                              className="inline-block w-3.5 border-t-2 border-dashed"
+                              style={{ borderColor: avgLineStroke }}
+                              aria-hidden="true"
+                            />
+                            <span>L{last6Games.length || 6} Avg ({combinedLast6Baseline.toFixed(1)})</span>
+                          </span>
+                        </>
+                      ) : (
+                        <span className="text-slate-500 dark:text-slate-400">
+                          All stats hidden
                         </span>
-                      </span>
-                      <span className="inline-flex items-center gap-1.5">
-                        <span
-                          className="inline-block w-2.5 h-2.5 rounded-xs"
-                          style={{ backgroundColor: belowBarFill }}
-                          aria-hidden="true"
-                        />
-                        <span className="text-slate-800 dark:text-slate-200 font-semibold">
-                          Below ({last6BelowCount})
-                        </span>
-                      </span>
-                      <span className="inline-flex items-center gap-1.5">
-                        <span
-                          className="inline-block w-3.5 border-t-2 border-dashed"
-                          style={{ borderColor: avgLineStroke }}
-                          aria-hidden="true"
-                        />
-                        <span>Avg ({last6Baseline.toFixed(1)})</span>
-                      </span>
+                      )}
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="font-semibold" style={{ color: homeTickColor }}>
@@ -701,152 +761,260 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                     </div>
                   </div>
 
-                  <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                    Tap a bar to inspect
-                  </p>
+                  {orderedSelectedFormMetrics.length > 0 ? (
+                    <>
+                      <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                        Tap a bar to inspect
+                      </p>
 
-                  <div className="h-48 sm:h-56 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <ComposedChart
-                        data={last6ChartData}
-                        barCategoryGap="8%"
-                        margin={isMobile ? { top: 8, right: 6, left: -8, bottom: 10 } : { top: 8, right: 8, left: -12, bottom: 14 }}
-                      >
-                        <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
-                        <XAxis
-                          dataKey="key"
-                          stroke={axisColor}
-                          tickLine={false}
-                          axisLine={false}
-                          interval={0}
-                          height={isMobile ? 38 : 42}
-                          tick={(tickProps: {
-                            x?: string | number;
-                            y?: string | number;
-                            payload?: { value?: string | number };
-                          }) => {
-                            const { x = 0, y = 0, payload } = tickProps;
-                            const key = payload?.value !== undefined ? String(payload.value) : '';
-                            const pt = key ? last6ChartLookup.get(key) : undefined;
-                            if (!pt) return <g />;
-                            const isSelected = pt.key === selectedLast6Key;
-                            return (
-                              <g
-                                transform={`translate(${x},${y})`}
-                                role="button"
-                                tabIndex={0}
-                                aria-label={`Inspect ${pt.matchupLabel} (${pt.date})`}
-                                data-compare-tick-key={pt.key}
-                                style={{ cursor: 'pointer', outline: 'none' }}
-                                onClick={() => setSelectedLast6Key((prev) => toggleInspectedItem(prev, pt.key))}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter' || e.key === ' ') {
-                                    e.preventDefault();
-                                    setSelectedLast6Key((prev) => toggleInspectedItem(prev, pt.key));
-                                  }
-                                }}
-                              >
-                                <rect x={-16} y={0} width={32} height={34} fill="transparent" />
-                                <text
-                                  x={0}
-                                  y={13}
-                                  textAnchor="middle"
-                                  fill={isSelected ? '#EA580C' : opponentTickColor}
-                                  fontSize={isMobile ? 11 : 11.5}
-                                  fontWeight={isSelected ? 800 : 700}
-                                  fontFamily="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+                      <div className="h-48 sm:h-56 w-full">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <ComposedChart
+                            key={`compare-form-chart-${orderedSelectedFormMetrics.join('-')}`}
+                            data={last6ChartData}
+                            barCategoryGap="8%"
+                            margin={isMobile ? { top: 8, right: 6, left: -8, bottom: 10 } : { top: 8, right: 8, left: -12, bottom: 14 }}
+                          >
+                            <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
+                            <XAxis
+                              dataKey="key"
+                              stroke={axisColor}
+                              tickLine={false}
+                              axisLine={false}
+                              interval={0}
+                              height={hasPriorTeamGames ? (isMobile ? 48 : 52) : isMobile ? 38 : 42}
+                              tick={(tickProps: {
+                                x?: string | number;
+                                y?: string | number;
+                                payload?: { value?: string | number };
+                              }) => {
+                                const { x = 0, y = 0, payload } = tickProps;
+                                const key = payload?.value !== undefined ? String(payload.value) : '';
+                                const pt = key ? last6ChartLookup.get(key) : undefined;
+                                if (!pt) return <g />;
+                                const isSelected = pt.key === selectedLast6Key;
+                                const isDifferentTeam = Boolean(pt.team && pt.team !== focusPlayer.team);
+                                return (
+                                  <g
+                                    transform={`translate(${x},${y})`}
+                                    role="button"
+                                    tabIndex={0}
+                                    aria-label={`Inspect ${pt.matchupLabel}${isDifferentTeam && pt.team ? ` with ${pt.team}` : ''} (${pt.date})`}
+                                    data-compare-tick-key={pt.key}
+                                    data-compare-tick-team={pt.team ?? ''}
+                                    style={{ cursor: 'pointer', outline: 'none' }}
+                                    onClick={() => setSelectedLast6Key((prev) => toggleInspectedItem(prev, pt.key))}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter' || e.key === ' ') {
+                                        e.preventDefault();
+                                        setSelectedLast6Key((prev) => toggleInspectedItem(prev, pt.key));
+                                      }
+                                    }}
+                                  >
+                                    <rect x={-18} y={0} width={36} height={hasPriorTeamGames ? 46 : 34} fill="transparent" />
+                                    <text
+                                      x={0}
+                                      y={13}
+                                      textAnchor="middle"
+                                      fill={isSelected ? '#EA580C' : opponentTickColor}
+                                      fontSize={isMobile ? 11 : 11.5}
+                                      fontWeight={isSelected ? 800 : 700}
+                                      fontFamily="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+                                    >
+                                      {pt.opponent}
+                                    </text>
+                                    <text
+                                      x={0}
+                                      y={27}
+                                      textAnchor="middle"
+                                      fill={pt.home ? homeTickColor : awayTickColor}
+                                      fontSize={9.5}
+                                      fontWeight={700}
+                                      fontFamily="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+                                    >
+                                      {isMobile ? (pt.home ? 'H' : 'A') : pt.home ? 'HOME' : 'AWAY'}
+                                    </text>
+                                    {hasPriorTeamGames && pt.team && (
+                                      <text
+                                        x={0}
+                                        y={40}
+                                        textAnchor="middle"
+                                        fill={isDifferentTeam ? '#EA580C' : axisColor}
+                                        fontSize={9}
+                                        fontWeight={isDifferentTeam ? 700 : 500}
+                                        fontFamily="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+                                      >
+                                        {isMobile ? pt.team : `w/${pt.team}`}
+                                      </text>
+                                    )}
+                                  </g>
+                                );
+                              }}
+                            />
+                            <YAxis
+                              width={isMobile ? 28 : 34}
+                              stroke={axisColor}
+                              fontSize={isMobile ? 10 : 11}
+                              tickLine={false}
+                              axisLine={false}
+                            />
+                            {isSingleFormMetric ? (
+                              <>
+                                <Bar
+                                  dataKey="value"
+                                  name={selectedFormMetricLabel}
+                                  radius={[4, 4, 0, 0]}
+                                  maxBarSize={isMobile ? 34 : 38}
+                                  isAnimationActive={false}
+                                  cursor="pointer"
+                                  onClick={(_barData, index) => {
+                                    const pt = typeof index === 'number' ? last6ChartData[index] : undefined;
+                                    if (pt) {
+                                      setSelectedLast6Key((prev) => toggleInspectedItem(prev, pt.key));
+                                    }
+                                  }}
+                                  background={(bgProps: {
+                                    x?: number;
+                                    y?: number;
+                                    width?: number;
+                                    height?: number;
+                                    index?: number;
+                                  }) => {
+                                    const { x = 0, y = 0, width = 0, height = 0, index } = bgProps;
+                                    const pt = typeof index === 'number' ? last6ChartData[index] : undefined;
+                                    if (!pt) return <g />;
+                                    const isSelected = pt.key === selectedLast6Key;
+                                    return (
+                                      <rect
+                                        x={x}
+                                        y={y}
+                                        width={width}
+                                        height={height}
+                                        rx={4}
+                                        fill={isSelected ? selectedColumnTint : 'transparent'}
+                                        style={{ cursor: 'pointer' }}
+                                        onClick={() => setSelectedLast6Key((prev) => toggleInspectedItem(prev, pt.key))}
+                                      />
+                                    );
+                                  }}
                                 >
-                                  {pt.opponent}
-                                </text>
-                                <text
-                                  x={0}
-                                  y={27}
-                                  textAnchor="middle"
-                                  fill={pt.home ? homeTickColor : awayTickColor}
-                                  fontSize={9.5}
-                                  fontWeight={700}
-                                  fontFamily="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
-                                >
-                                  {isMobile ? (pt.home ? 'H' : 'A') : pt.home ? 'HOME' : 'AWAY'}
-                                </text>
-                              </g>
-                            );
-                          }}
-                        />
-                        <YAxis
-                          width={isMobile ? 28 : 34}
-                          stroke={axisColor}
-                          fontSize={isMobile ? 10 : 11}
-                          tickLine={false}
-                          axisLine={false}
-                        />
-                        <Bar
-                          dataKey="value"
-                          name={selectedFormMetricLabel}
-                          radius={[4, 4, 0, 0]}
-                          maxBarSize={isMobile ? 34 : 38}
-                          isAnimationActive={false}
-                          cursor="pointer"
-                          onClick={(_barData, index) => {
-                            const pt = typeof index === 'number' ? last6ChartData[index] : undefined;
-                            if (pt) {
-                              setSelectedLast6Key((prev) => toggleInspectedItem(prev, pt.key));
-                            }
-                          }}
-                          background={(bgProps: {
-                            x?: number;
-                            y?: number;
-                            width?: number;
-                            height?: number;
-                            index?: number;
-                          }) => {
-                            const { x = 0, y = 0, width = 0, height = 0, index } = bgProps;
-                            const pt = typeof index === 'number' ? last6ChartData[index] : undefined;
-                            if (!pt) return <g />;
-                            const isSelected = pt.key === selectedLast6Key;
-                            return (
-                              <rect
-                                x={x}
-                                y={y}
-                                width={width}
-                                height={height}
-                                rx={4}
-                                fill={isSelected ? selectedColumnTint : 'transparent'}
-                                style={{ cursor: 'pointer' }}
-                                onClick={() => setSelectedLast6Key((prev) => toggleInspectedItem(prev, pt.key))}
-                              />
-                            );
-                          }}
+                                  {last6ChartData.map((entry) => {
+                                    const isSelected = entry.key === selectedLast6Key;
+                                    return (
+                                      <Cell
+                                        key={entry.key}
+                                        fill={entry.isAboveAvg ? aboveBarFill : belowBarFill}
+                                        fillOpacity={selectedLast6Key && !isSelected ? 0.42 : 1}
+                                        stroke={isSelected ? selectedBarStroke : 'none'}
+                                        strokeWidth={isSelected ? 1.75 : 0}
+                                      />
+                                    );
+                                  })}
+                                </Bar>
+                                <ReferenceLine
+                                  y={last6Baseline}
+                                  stroke={avgLineStroke}
+                                  strokeDasharray="4 4"
+                                  strokeWidth={1.75}
+                                />
+                              </>
+                            ) : (
+                              <>
+                                {orderedSelectedFormMetrics.map((metricKey, metricIdx) => {
+                                  const meta = FORM_METRICS.find((g) => g.key === metricKey)!;
+                                  return (
+                                    <Bar
+                                      key={metricKey}
+                                      dataKey={metricKey}
+                                      stackId="compareForm"
+                                      name={meta.label}
+                                      fill={formMetricColors[metricKey]}
+                                      maxBarSize={isMobile ? 34 : 38}
+                                      isAnimationActive={false}
+                                      cursor="pointer"
+                                      shape={renderLast6BarSegment(metricKey, formMetricColors[metricKey])}
+                                      onClick={(_barData, index) => {
+                                        const pt = typeof index === 'number' ? last6ChartData[index] : undefined;
+                                        if (pt) {
+                                          setSelectedLast6Key((prev) => toggleInspectedItem(prev, pt.key));
+                                        }
+                                      }}
+                                      background={
+                                        metricIdx === 0
+                                          ? (bgProps: {
+                                              x?: number;
+                                              y?: number;
+                                              width?: number;
+                                              height?: number;
+                                              index?: number;
+                                            }) => {
+                                              const { x = 0, y = 0, width = 0, height = 0, index } = bgProps;
+                                              const pt = typeof index === 'number' ? last6ChartData[index] : undefined;
+                                              if (!pt) return <g />;
+                                              const isSelected = pt.key === selectedLast6Key;
+                                              return (
+                                                <rect
+                                                  x={x}
+                                                  y={y}
+                                                  width={width}
+                                                  height={height}
+                                                  rx={4}
+                                                  fill={isSelected ? selectedColumnTint : 'transparent'}
+                                                  style={{ cursor: 'pointer' }}
+                                                  onClick={() => setSelectedLast6Key((prev) => toggleInspectedItem(prev, pt.key))}
+                                                />
+                                              );
+                                            }
+                                          : undefined
+                                      }
+                                    />
+                                  );
+                                })}
+                                <ReferenceLine
+                                  y={combinedLast6Baseline}
+                                  stroke={avgLineStroke}
+                                  strokeDasharray="4 4"
+                                  strokeWidth={1.75}
+                                />
+                              </>
+                            )}
+                          </ComposedChart>
+                        </ResponsiveContainer>
+                      </div>
+                    </>
+                  ) : (
+                    <div
+                      data-testid="compare-form-empty-selection"
+                      className="h-44 sm:h-52 rounded-lg border border-dashed border-slate-200 dark:border-white/10 flex flex-col items-center justify-center gap-2.5 px-4 text-center"
+                    >
+                      <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+                        All stats are turned off. Select any stat above to plot it.
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedFormMetrics(['pts'])}
+                          className="px-3 py-1.5 text-xs font-semibold rounded-md bg-slate-900 dark:bg-white text-white dark:text-[#0B0F14]"
                         >
-                          {last6ChartData.map((entry) => {
-                            const isSelected = entry.key === selectedLast6Key;
-                            return (
-                              <Cell
-                                key={entry.key}
-                                fill={entry.isAboveAvg ? aboveBarFill : belowBarFill}
-                                fillOpacity={selectedLast6Key && !isSelected ? 0.42 : 1}
-                                stroke={isSelected ? selectedBarStroke : 'none'}
-                                strokeWidth={isSelected ? 1.75 : 0}
-                              />
-                            );
-                          })}
-                        </Bar>
-                        <ReferenceLine
-                          y={last6Baseline}
-                          stroke={avgLineStroke}
-                          strokeDasharray="4 4"
-                          strokeWidth={1.75}
-                        />
-                      </ComposedChart>
-                    </ResponsiveContainer>
-                  </div>
+                          Show Points
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedFormMetrics([...FORM_METRIC_ORDER])}
+                          className="px-3 py-1.5 text-xs font-semibold rounded-md bg-[#EA580C] text-white"
+                        >
+                          Show All 4 Stats
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
-                  {inspectedLast6Point && (
+                  {inspectedLast6Point && orderedSelectedFormMetrics.length > 0 && (
                     <CenteredChartInspector
                       testId="compare-form-inspector"
                       ariaLabel={`${inspectedLast6Point.matchupLabel} matchup game details`}
                       closeLabel="Close matchup game inspector"
-                      maxWidthClass="w-[min(90vw,280px)]"
+                      maxWidthClass="w-[min(90vw,300px)]"
                       onClose={() => setSelectedLast6Key(null)}
                     >
                       <div className="pr-7 flex items-center justify-between gap-2">
@@ -861,28 +1029,107 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                         </span>
                       </div>
                       <p className="mt-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                        {inspectedLast6Point.date} · {inspectedLast6Point.result} {inspectedLast6Point.score}
+                        {inspectedLast6Point.date}
+                        {inspectedLast6Point.team && inspectedLast6Point.team !== focusPlayer.team
+                          ? ` · w/ ${inspectedLast6Point.team}`
+                          : ''}{' '}
+                        · {inspectedLast6Point.result} {inspectedLast6Point.score}
                       </p>
-                      <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-white/10 flex items-baseline justify-between gap-3 font-mono tabular-nums">
-                        <span className="text-base font-bold text-slate-900 dark:text-white">
-                          {inspectedLast6Point.value} {selectedFormMetricLabel}
-                          {formMetric === 'tpm' && (
-                            <span className="ml-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
-                              ({inspectedLast6Point.tpm}-{inspectedLast6Point.tpa})
+                      {isSingleFormMetric ? (
+                        <>
+                          <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-white/10 flex items-baseline justify-between gap-3 font-mono tabular-nums">
+                            <span className="text-base font-bold text-slate-900 dark:text-white">
+                              {inspectedLast6Point.value} {selectedFormMetricLabel}
+                              {primaryFormMetric === 'tpm' && (
+                                <span className="ml-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                                  ({inspectedLast6Point.tpm}-{inspectedLast6Point.tpa})
+                                </span>
+                              )}
                             </span>
-                          )}
-                        </span>
-                        <span
-                          className="font-semibold whitespace-nowrap"
-                          style={{ color: inspectedLast6Point.isAboveAvg ? aboveBarFill : belowBarFill }}
-                        >
-                          {inspectedLast6Point.deltaFromAvg >= 0 ? '+' : ''}
-                          {inspectedLast6Point.deltaFromAvg.toFixed(1)}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                        {baselineLabel}: {inspectedLast6Point.baseline.toFixed(1)}
-                      </p>
+                            <span
+                              className="font-semibold whitespace-nowrap"
+                              style={{ color: inspectedLast6Point.isAboveAvg ? aboveBarFill : belowBarFill }}
+                            >
+                              {inspectedLast6Point.deltaFromAvg >= 0 ? '+' : ''}
+                              {inspectedLast6Point.deltaFromAvg.toFixed(1)}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                            {last6BaselineLabel}: {inspectedLast6Point.baseline.toFixed(1)}
+                          </p>
+                        </>
+                      ) : (
+                        <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-white/10 space-y-1.5 font-mono tabular-nums text-xs">
+                          {orderedSelectedFormMetrics.map((metricKey) => {
+                            const meta = FORM_METRICS.find((g) => g.key === metricKey)!;
+                            const val = inspectedLast6Point[metricKey];
+                            const base = last6Baselines[metricKey];
+                            const delta = Math.round((val - base) * 10) / 10;
+                            const above = val >= base;
+                            return (
+                              <div key={metricKey} className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300 font-sans font-medium">
+                                  <span
+                                    className="inline-block w-2 h-2 rounded-full"
+                                    style={{ backgroundColor: formMetricColors[metricKey] }}
+                                    aria-hidden="true"
+                                  />
+                                  {meta.label}
+                                </span>
+                                <div className="flex items-baseline gap-2">
+                                  <span className="font-bold text-slate-900 dark:text-white">
+                                    {val}
+                                    {metricKey === 'tpm' && (
+                                      <span className="ml-1 text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                                        ({inspectedLast6Point.tpm}-{inspectedLast6Point.tpa})
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                                    avg {base.toFixed(1)}
+                                  </span>
+                                  <span
+                                    className="font-semibold min-w-[36px] text-right"
+                                    style={{ color: above ? aboveBarFill : belowBarFill }}
+                                  >
+                                    {delta >= 0 ? '+' : ''}
+                                    {delta.toFixed(1)}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                          {(() => {
+                            const totalVal = orderedSelectedFormMetrics.reduce(
+                              (sum, key) => sum + inspectedLast6Point[key],
+                              0
+                            );
+                            const totalDelta = Math.round((totalVal - combinedLast6Baseline) * 10) / 10;
+                            return (
+                              <div className="pt-1.5 mt-1 border-t border-slate-100 dark:border-white/10 flex items-center justify-between gap-2">
+                                <span className="font-sans font-semibold text-slate-900 dark:text-white">
+                                  Combined Total
+                                </span>
+                                <div className="flex items-baseline gap-2">
+                                  <span className="font-bold text-slate-900 dark:text-white">
+                                    {totalVal}
+                                  </span>
+                                  <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                                    avg {combinedLast6Baseline.toFixed(1)}
+                                  </span>
+                                  <span
+                                    className="font-semibold min-w-[36px] text-right"
+                                    style={{ color: totalVal >= combinedLast6Baseline ? aboveBarFill : belowBarFill }}
+                                  >
+                                    {totalDelta >= 0 ? '+' : ''}
+                                    {totalDelta.toFixed(1)}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })()}
+                        </div>
+                      )}
                     </CenteredChartInspector>
                   )}
                 </div>
@@ -913,6 +1160,14 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                           </td>
                           <td className="py-2 px-2 font-sans font-medium text-slate-900 dark:text-slate-200 whitespace-nowrap">
                             {g.home ? 'vs' : '@'} {g.opponent}
+                            {g.team && g.team !== focusPlayer.team && (
+                              <span
+                                className="ml-1.5 font-mono text-[10px] font-semibold text-[#EA580C]"
+                                title={`Played with ${g.team}`}
+                              >
+                                ({g.team})
+                              </span>
+                            )}
                           </td>
                           <td
                             className={`py-2 px-2 font-sans font-semibold whitespace-nowrap ${
@@ -949,115 +1204,6 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
               </p>
             )}
           </div>
-        </div>
-      </section>
-
-      {/* Active Player vs Opponent Team Matchup Summary */}
-      <section className="rounded-xl border border-[#EA580C]/35 bg-white dark:bg-[#121821] p-4 sm:p-5 space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="space-y-1.5 min-w-0">
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-mono">
-              <span className="font-bold text-[#EA580C]">
-                {isUsingScheduledMatchup && focusMatchup
-                  ? focusMatchup.status === 'live'
-                    ? `LIVE MATCHUP · ${focusMatchup.clockOrTime}`
-                    : `NEXT UPCOMING GAME · ${focusMatchup.clockOrTime}`
-                  : isLoadingMatchup && !customOpponent
-                    ? 'LOADING NEXT MATCHUP...'
-                    : 'HISTORICAL TEAM SCOUT'}
-              </span>
-              <span aria-hidden="true" className="text-slate-400">·</span>
-              <span className="text-slate-600 dark:text-slate-300 font-semibold">
-                {isSplitLoading
-                  ? `Syncing ESPN splits vs ${activeOpponent}...`
-                  : hasHistory
-                    ? `${activeSplit!.gamesPlayed} GP vs ${activeOpponent} (${activeSplit!.seasonsSpan})`
-                    : `0 prior games logged vs ${activeOpponent}`}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white leading-none">
-                {focusPlayer.name}
-              </span>
-              <span className="font-mono text-base sm:text-lg font-bold text-[#EA580C] px-0.5">
-                {isUsingScheduledMatchup && focusMatchup ? (focusMatchup.home ? 'vs' : '@') : 'vs'}
-              </span>
-              <div className="inline-flex items-center gap-2 min-w-0">
-                <span
-                  className="w-7 h-7 rounded-md flex items-center justify-center font-mono text-[11px] font-bold text-white shrink-0"
-                  style={{ backgroundColor: oppTeamInfo?.primaryColor ?? '#334155' }}
-                >
-                  {activeOpponent}
-                </span>
-                <span className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white leading-none">
-                  {oppTeamInfo ? `${oppTeamInfo.city} ${oppTeamInfo.name}` : activeOpponent}
-                </span>
-              </div>
-            </div>
-
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {isUsingScheduledMatchup && focusMatchup
-                ? `${playerTeamInfo ? `${playerTeamInfo.city} ${playerTeamInfo.name}` : focusPlayer.team} (${focusMatchup.home ? 'Home' : 'Away'}) · ${focusMatchup.arena} · ${focusMatchup.broadcast}`
-                : `Scouting ${focusPlayer.name}'s multi-season ESPN splits against ${oppTeamInfo ? `${oppTeamInfo.city} ${oppTeamInfo.name}` : activeOpponent}.`}
-              {isUsingScheduledMatchup &&
-              focusMatchup?.status === 'live' &&
-              focusMatchup.teamScore !== undefined &&
-              focusMatchup.opponentScore !== undefined
-                ? ` · Live ${focusMatchup.team} ${focusMatchup.teamScore}–${focusMatchup.opponentScore} ${activeOpponent}`
-                : ''}
-            </p>
-          </div>
-        </div>
-
-        {/* 4-Column Player vs Opponent Team Summary KPI Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-4 border-t border-slate-100 dark:border-white/8">
-          {[
-            { title: `PPG vs ${activeOpponent}`, row: ptsRow, unit: '' },
-            { title: `RPG vs ${activeOpponent}`, row: rebRow, unit: '' },
-            { title: `APG vs ${activeOpponent}`, row: astRow, unit: '' },
-            { title: `TS% vs ${activeOpponent}`, row: tsRow, unit: '%' },
-          ].map((kpi) => {
-            const val = kpi.row?.vsTeam;
-            const delta = kpi.row?.delta ?? null;
-            const fav = kpi.row?.isFavorable;
-            const baseVal = kpi.row?.baselineAvg ?? 0;
-
-            return (
-              <div
-                key={kpi.title}
-                className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-[#0B0F14]/70 p-3.5"
-              >
-                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  {kpi.title}
-                </p>
-                <div className="mt-1 flex items-baseline justify-between gap-2 font-mono tabular-nums">
-                  <span className="text-xl font-bold text-slate-900 dark:text-white">
-                    {isSplitLoading && !hasHistory
-                      ? '…'
-                      : val !== null && val !== undefined
-                        ? `${val.toFixed(1)}${kpi.unit}`
-                        : '—'}
-                  </span>
-                  {delta !== null && (
-                    <span
-                      className={`text-xs font-semibold ${
-                        fav
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-rose-600 dark:text-rose-400'
-                      }`}
-                    >
-                      {formatSignedDelta(delta, kpi.unit)}
-                    </span>
-                  )}
-                </div>
-                <p className="mt-1 text-[10px] sm:text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                  {baselineLabel}: {baseVal.toFixed(1)}
-                  {kpi.unit}
-                </p>
-              </div>
-            );
-          })}
         </div>
       </section>
 

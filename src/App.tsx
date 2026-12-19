@@ -937,7 +937,7 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-[#F8FAFC] dark:bg-[#0B0F14] text-[#0F172A] dark:text-[#F1F5F9]">
       {/* Top Bar — Strict 3-Zone Contract on Desktop, Compact 52px on Mobile */}
-      <header className="sticky top-0 z-30 h-[52px] md:h-16 border-b border-slate-200 dark:border-white/10 bg-white/95 dark:bg-[#0B0F14]/95 backdrop-blur-md">
+      <header className="sticky top-0 z-30 h-12 md:h-14 border-b border-slate-200 dark:border-white/10 bg-white/95 dark:bg-[#0B0F14]/95 backdrop-blur-md">
         <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
           {/* Zone 1: Single-element brand wordmark */}
           <button
@@ -980,7 +980,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => handleNavigateTab('alerts')}
-                className="min-h-[40px] px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-white/15 text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-white/5 transition-colors whitespace-nowrap shrink-0 max-w-[160px] truncate"
+                className="min-h-[36px] px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-white/15 text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-white/5 transition-colors whitespace-nowrap shrink-0 max-w-[160px] truncate"
               >
                 {user.displayName ?? 'Account'}
               </button>
@@ -988,7 +988,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => void handleSignIn()}
-                className="min-h-[40px] px-4 py-1.5 text-xs font-semibold rounded-lg bg-[#EA580C] text-white hover:bg-[#DC4F08] transition-colors whitespace-nowrap shrink-0"
+                className="min-h-[36px] px-4 py-1.5 text-xs font-semibold rounded-lg bg-[#EA580C] text-white hover:bg-[#DC4F08] transition-colors whitespace-nowrap shrink-0"
               >
                 Sign In
               </button>
@@ -999,7 +999,7 @@ export default function App() {
 
       {/* Sub-header Workspace Utility Strip (Night Game Mode Toggle + Watchlist Summary) */}
       <div className="border-b border-slate-200/80 dark:border-white/8 bg-white/60 dark:bg-[#10161F]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2 flex items-center justify-between gap-4 text-xs">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-1.5 flex items-center justify-between gap-4 text-xs">
           <div className="flex items-center gap-3 text-slate-600 dark:text-slate-400 min-w-0 truncate">
             <span className="font-mono tabular-nums">
               Watchlist: {preferences.favoritePlayerIds.length}
@@ -1020,7 +1020,7 @@ export default function App() {
               handleUpdatePreferences({ theme: isDark ? 'light' : 'dark' })
             }
             aria-label={isDark ? 'Switch to light mode' : 'Switch to night game dark mode'}
-            className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1 rounded-md border border-slate-200 dark:border-white/10 bg-white dark:bg-[#161F2C] text-slate-700 dark:text-slate-200 hover:border-[#EA580C]/50 transition-colors font-medium whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-md border border-slate-200 dark:border-white/10 bg-white dark:bg-[#161F2C] text-slate-700 dark:text-slate-200 hover:border-[#EA580C]/50 transition-colors font-medium whitespace-nowrap shrink-0"
           >
             {isDark ? (
               <>
@@ -1058,7 +1058,7 @@ export default function App() {
       )}
 
       {/* Main Content Viewport */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 pb-24 md:pb-12">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-2.5 sm:pt-4 pb-24 md:pb-10">
         {selectedPlayer && (
           <PlayerDetailModal
             player={selectedPlayer}

@@ -137,7 +137,7 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
   };
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-3 sm:space-y-4">
       {/* Editorial Night-Game Arena Hero Strip */}
       <section className="relative overflow-hidden rounded-xl border border-slate-200 dark:border-white/10 bg-[#0B0F14] text-white">
         {!heroImgFailed ? (
@@ -153,8 +153,8 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
         )}
         <div className="absolute inset-0 bg-gradient-to-r from-[#0B0F14]/95 via-[#0B0F14]/80 to-[#0B0F14]/45" />
 
-        <div className="relative z-10 p-6 sm:p-8 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
-          <div className="space-y-2.5 max-w-2xl">
+        <div className="relative z-10 px-4 py-4 sm:px-6 sm:py-5 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+          <div className="space-y-1.5 max-w-2xl">
             <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-300">
               <span>{seasonLabel} Regular Season</span>
               <span aria-hidden="true">·</span>
@@ -170,19 +170,19 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
                       : 'No Games Today'}
               </span>
             </div>
-            <h1 className="font-display text-4xl sm:text-5xl font-bold tracking-tight leading-[1.02] text-white">
+            <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight leading-[1.04] text-white">
               NBA Scoreboard &amp; Real-Time Box Scores
             </h1>
-            <p className="text-sm sm:text-base text-slate-300 max-w-xl leading-relaxed">
-              Click any matchup below to expand its live quarter breakdown and full player box score right in place.
+            <p className="text-xs sm:text-sm text-slate-300 leading-snug">
+              Tap any game to view live box scores.
             </p>
           </div>
 
-          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2.5 sm:gap-3 shrink-0 w-full sm:w-auto">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 sm:gap-2.5 shrink-0 w-full sm:w-auto">
             <button
               type="button"
               onClick={onToggleLiveFeed}
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-[#EA580C] text-white hover:bg-[#DC4F08] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+              className="inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 py-1.5 text-xs sm:text-sm font-semibold rounded-lg bg-[#EA580C] text-white hover:bg-[#DC4F08] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
             >
               {isLiveRunning ? (
                 <>
@@ -200,7 +200,7 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
               type="button"
               onClick={onRefreshScoreboard}
               disabled={isSyncingEspn}
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-medium rounded-lg border border-white/20 bg-white/5 text-white hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+              className="inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg border border-white/20 bg-white/5 text-white hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
             >
               <RefreshCw
                 className={`w-4 h-4 shrink-0 ${isSyncingEspn ? 'animate-spin' : ''}`}
@@ -211,15 +211,18 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
           </div>
         </div>
 
-        {/* Full-Width 4-Column Live KPI Strip */}
-        <div className="relative z-10 border-t border-white/10 bg-[#0B0F14]/75 backdrop-blur-sm grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 divide-x divide-white/10">
-          <div className="px-4 sm:px-6 py-3.5 sm:py-4">
-            <p className="text-xs text-slate-400">
+        {/* Compact Full-Width 4-Column Live KPI Strip */}
+        <div
+          data-testid="live-kpi-strip"
+          className="relative z-10 border-t border-white/10 bg-[#0B0F14]/75 backdrop-blur-sm grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 divide-x divide-white/10"
+        >
+          <div className="px-3 sm:px-4 py-2 sm:py-2.5 min-w-0">
+            <p className="text-[11px] leading-tight text-slate-400 truncate">
               {liveGamesCount > 0 ? 'Games In Progress' : "Today's Slate"}
             </p>
-            <p className="mt-1 font-mono text-xl sm:text-2xl font-semibold tabular-nums text-white whitespace-nowrap">
+            <p className="mt-0.5 font-mono text-base sm:text-lg font-semibold tabular-nums leading-tight text-white whitespace-nowrap">
               {liveGamesCount > 0 ? liveGamesCount : games.length}{' '}
-              <span className="text-xs font-sans font-normal text-slate-400">
+              <span className="text-[11px] font-sans font-normal text-slate-400">
                 {liveGamesCount > 0
                   ? `/ ${games.length} slate`
                   : games.length === 1
@@ -228,15 +231,15 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
               </span>
             </p>
           </div>
-          <div className="px-4 sm:px-6 py-3.5 sm:py-4">
-            <p className="text-xs text-slate-400">
+          <div className="px-3 sm:px-4 py-2 sm:py-2.5 min-w-0">
+            <p className="text-[11px] leading-tight text-slate-400 truncate">
               {liveGamesCount > 0
                 ? 'Clutch Games (≤ 5)'
                 : scheduledGamesCount > 0
                   ? 'Upcoming Today'
                   : 'Finals Today'}
             </p>
-            <p className="mt-1 font-mono text-xl sm:text-2xl font-semibold tabular-nums text-[#F97316]">
+            <p className="mt-0.5 font-mono text-base sm:text-lg font-semibold tabular-nums leading-tight text-[#F97316]">
               {liveGamesCount > 0
                 ? closeGamesCount
                 : scheduledGamesCount > 0
@@ -244,42 +247,43 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
                   : finalGamesCount}
             </p>
           </div>
-          <div className="px-4 sm:px-6 py-3.5 sm:py-4 min-w-0">
-            <p className="text-xs text-slate-400">
+          <div className="px-3 sm:px-4 py-2 sm:py-2.5 min-w-0">
+            <p className="text-[11px] leading-tight text-slate-400 truncate">
               {livePlayers.length > 0 ? 'Live Scoring Leader' : `${seasonLabel} Scoring Leader`}
             </p>
             {scoringLeader ? (
-              <div className="mt-1 flex items-baseline gap-1.5 min-w-0">
-                <span className="font-mono text-xl sm:text-2xl font-semibold tabular-nums text-[#F97316] shrink-0">
+              <div className="mt-0.5 flex items-baseline gap-1.5 min-w-0 leading-tight">
+                <span className="font-mono text-base sm:text-lg font-semibold tabular-nums text-[#F97316] shrink-0">
                   {scoringLeader.liveBox
                     ? scoringLeader.liveBox.pts
                     : scoringLeader.seasonStats.ppg.toFixed(1)}
                 </span>
-                <span className="text-xs font-medium text-white truncate">
+                <span className="text-[11px] font-medium text-white truncate">
                   {scoringLeader.name.split(' ')[0][0]}. {scoringLeader.name.split(' ').slice(-1)[0]}
                 </span>
               </div>
             ) : (
-              <p className="mt-1 font-mono text-xl text-white">—</p>
+              <p className="mt-0.5 font-mono text-base text-white leading-tight">—</p>
             )}
           </div>
-          <div className="px-4 sm:px-6 py-3.5 sm:py-4">
-            <p className="text-xs text-slate-400">Active NBA Players</p>
-            <p className="mt-1 font-mono text-xl sm:text-2xl font-semibold tabular-nums text-white whitespace-nowrap">
-              {players.length} <span className="text-xs font-sans font-normal text-slate-400">/ 30 Teams</span>
+          <div className="px-3 sm:px-4 py-2 sm:py-2.5 min-w-0">
+            <p className="text-[11px] leading-tight text-slate-400 truncate">Active NBA Players</p>
+            <p className="mt-0.5 font-mono text-base sm:text-lg font-semibold tabular-nums leading-tight text-white whitespace-nowrap">
+              {players.length}{' '}
+              <span className="text-[11px] font-sans font-normal text-slate-400">/ 30 Teams</span>
             </p>
           </div>
         </div>
       </section>
 
       {/* Expandable Inline NBA Slate */}
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+      <section className="space-y-2 sm:space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+          <h2 className="font-display text-2xl font-bold tracking-tight leading-tight text-slate-900 dark:text-slate-100">
             Today&apos;s NBA Slate
           </h2>
           <span className="text-xs text-slate-500 dark:text-slate-400">
-            Click any game card to expand live box score inline
+            Click any game card to expand live box score
           </span>
         </div>
 
