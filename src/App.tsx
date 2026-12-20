@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { FirebaseError } from 'firebase/app';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { Activity, Bell, GitCompare, Moon, Sun, Users, X } from 'lucide-react';
-import { INITIAL_ALERTS, INITIAL_LIVE_GAMES, NBA_PLAYERS } from './data/nbaPlayers';
+import { FALLBACK_SEASON_LABEL, INITIAL_ALERTS, INITIAL_LIVE_GAMES, NBA_PLAYERS } from './data/nbaPlayers';
 import { auth, googleProvider } from './firebase/firebase';
 import {
   deleteCloudComparison,
@@ -27,6 +27,7 @@ import type {
   GameBoxScorePlayer,
   GameLogEntry,
   LiveGame,
+  LivePlayerBox,
   MilestoneAlert,
   NBAPlayer,
   NextTeamMatchup,
@@ -42,6 +43,12 @@ import {
   sanitizeFavoritePlayerIds,
   shouldTriggerNotification,
 } from './utils/nbaAnalytics';
+import {
+  detectGameAlerts,
+  detectPlayerAlerts,
+  pruneSnapshots,
+  replaceGameSnapshot,
+} from './utils/liveAlerts';
 import {
   getNavigationViewKey,
   getSavedViewScrollPosition,
@@ -80,6 +87,10 @@ interface EspnPlayerDetailResponse {
   seasonHighPts?: number;
 }
 
+// INITIAL_ALERTS used to be shown to every new user as if they were real alerts. They are made-up samples, so
+// they are no longer shown, and copies already saved in someone's browser are dropped on load.
+const SAMPLE_ALERT_IDS = new Set(INITIAL_ALERTS.map((a) => a.id));
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('live');
   const [user, setUser] = useState<User | null>(null);
@@ -104,11 +115,13 @@ export default function App() {
   const [savedComparisons, setSavedComparisons] = useState<SavedComparisonPreset[]>(() =>
     loadLocalComparisons()
   );
-  const [alerts, setAlerts] = useState<MilestoneAlert[]>(() => loadLocalAlerts(INITIAL_ALERTS));
+  const [alerts, setAlerts] = useState<MilestoneAlert[]>(() =>
+    loadLocalAlerts([]).filter((a) => !SAMPLE_ALERT_IDS.has(a.id))
+  );
 
   const [games, setGames] = useState<LiveGame[]>(INITIAL_LIVE_GAMES);
   const [players, setPlayers] = useState<NBAPlayer[]>(NBA_PLAYERS);
-  const [seasonLabel, setSeasonLabel] = useState<string>('2026-27');
+  const [seasonLabel, setSeasonLabel] = useState<string>(FALLBACK_SEASON_LABEL);
   const [rosterSource, setRosterSource] = useState<'espn' | 'cached'>('cached');
   const [isLoadingRoster, setIsLoadingRoster] = useState(false);
   const [loadingDetailIds, setLoadingDetailIds] = useState<Record<string, boolean>>({});
@@ -138,12 +151,27 @@ export default function App() {
     getNotificationPermission()
   );
   const [toastAlert, setToastAlert] = useState<MilestoneAlert | null>(null);
+  // Demo mode runs a clearly labelled simulation when live scores are unavailable; it is never on by default
+  const [demoMode, setDemoMode] = useState(false);
+  const [scoreboardAttempted, setScoreboardAttempted] = useState(false);
 
   const tickRef = useRef(0);
   const syncTimerRef = useRef<number | null>(null);
   const detailRequestsRef = useRef<Set<string>>(new Set());
   const matchupRequestsRef = useRef<Set<string>>(new Set());
   const matchupFailedAtRef = useRef<Record<string, number>>({});
+  const gamesRef = useRef(games);
+  gamesRef.current = games;
+  const alertsRef = useRef(alerts);
+  alertsRef.current = alerts;
+  const espnActiveRef = useRef(espnSourceActive);
+  espnActiveRef.current = espnSourceActive;
+  const rosterSourceRef = useRef(rosterSource);
+  rosterSourceRef.current = rosterSource;
+  const firedAlertIdsRef = useRef<Set<string>>(new Set());
+  const boxSnapshotsRef = useRef<Map<string, LivePlayerBox>>(new Map());
+  const scoreboardInFlightRef = useRef(false);
+  const playerAlertPollRef = useRef(false);
   const savedComparisonsRef = useRef(savedComparisons);
   savedComparisonsRef.current = savedComparisons;
   const playersRef = useRef(players);
@@ -281,7 +309,7 @@ export default function App() {
   }, [savedComparisons]);
 
   useEffect(() => {
-    saveLocalAlerts(alerts);
+    saveLocalAlerts(alerts.filter((a) => !a.demo));
   }, [alerts]);
 
   // Debounced cloud sync when signed in
@@ -386,6 +414,8 @@ export default function App() {
         }
         clearDataError('roster');
       } else {
+        // The server answered with its bundled snapshot; label it with the snapshot's own season
+        if (data.season) setSeasonLabel(data.season);
         reportDataError('roster', 'Live player stats are unavailable right now. Showing cached stats.');
       }
     } catch {
@@ -397,7 +427,7 @@ export default function App() {
   }, []);
 
   // Hydrate an individual player's real ESPN multi-season history & game log on demand
-  const loadPlayerDetails = useCallback(async (playerId: string) => {
+  const loadPlayerDetails = useCallback(async (playerId: string, silent = false) => {
     const target = playersRef.current.find((p) => p.id === playerId);
     if (!target || !target.espnId || target.detailsLoaded) return;
     if (detailRequestsRef.current.has(target.espnId)) return;
@@ -448,7 +478,10 @@ export default function App() {
       clearDataError('playerDetail');
     } catch {
       // Keep the existing summary data, but let the user know the history didn't load
-      reportDataError('playerDetail', "Couldn't load this player's history. Close and reopen the player to retry.");
+      // Background loads (for alerts) fail quietly; only a player the user asked to open gets an error
+      if (!silent) {
+        reportDataError('playerDetail', "Couldn't load this player's history. Close and reopen the player to retry.");
+      }
     } finally {
       detailRequestsRef.current.delete(espnId);
       setLoadingDetailIds((prev) => {
@@ -457,21 +490,104 @@ export default function App() {
         return copy;
       });
     }
+  }, [clearDataError, reportDataError]);
+
+  const dispatchMilestoneAlert = useCallback((alert: MilestoneAlert) => {
+    setAlerts((prev) => [alert, ...prev.filter((a) => a.id !== alert.id)].slice(0, 40));
+    setToastAlert(alert);
+    // Demo alerts describe pretend games, so they must never reach the person's notification tray
+    if (!alert.demo) void sendBrowserNotification(alert.title, alert.detail);
   }, []);
+
+  // Dispatch each alert at most once. Ids are built from the game and player, so the same event is recognised
+  // across overlapping polls and, through the saved alert list, across page reloads.
+  const emitAlerts = useCallback(
+    (incoming: MilestoneAlert[]) => {
+      for (const alert of incoming) {
+        if (firedAlertIdsRef.current.has(alert.id)) continue;
+        if (firedAlertIdsRef.current.size > 1000) firedAlertIdsRef.current.clear();
+        firedAlertIdsRef.current.add(alert.id);
+        if (!alert.demo && alertsRef.current.some((a) => a.id === alert.id)) continue;
+        dispatchMilestoneAlert(alert);
+      }
+    },
+    [dispatchMilestoneAlert]
+  );
+
+  // Triple-double, 40-point and career-milestone alerts need player stats, which the scoreboard does not carry.
+  // Poll the box score of each live game and compare it with the last one seen.
+  const pollPlayerAlerts = useCallback(
+    async (latest: LiveGame[]) => {
+      const liveGames = latest.filter((g) => g.status === 'live' && g.espnEventId);
+      pruneSnapshots(boxSnapshotsRef.current, new Set(liveGames.map((g) => g.id)));
+      const wants = prefsRef.current;
+      if (!wants.notifyTripleDoubles && !wants.notifyFortyPointGames && !wants.notifyCareerMilestones) return;
+      if (liveGames.length === 0 || playerAlertPollRef.current) return;
+
+      playerAlertPollRef.current = true;
+      const findRosterPlayer = (espnId: string, id: string) =>
+        playersRef.current.find((r) => (r.espnId && r.espnId === espnId) || r.id === id);
+
+      const pollOne = async (game: LiveGame) => {
+        try {
+          const res = await fetch(`/api/nba/game/${encodeURIComponent(game.espnEventId as string)}`);
+          if (!res.ok) return;
+          const payload = (await res.json()) as GameBoxScorePayload;
+          // Keep the box score shown on the live tab as fresh as the alerts
+          setLiveBoxScoreMap((prev) => ({ ...prev, [game.espnEventId as string]: payload }));
+
+          const result = detectPlayerAlerts({
+            game,
+            payload,
+            previous: boxSnapshotsRef.current,
+            prefs: prefsRef.current,
+            now: new Date(),
+            // Career totals are only trusted once loaded from ESPN; the bundled snapshot is out of date
+            careerPointsBefore: (p) => {
+              const known = findRosterPlayer(p.espnId, p.playerId);
+              return known?.detailsLoaded && known.careerPointsTotal > 0 ? known.careerPointsTotal : null;
+            },
+          });
+          replaceGameSnapshot(boxSnapshotsRef.current, game.id, result.snapshot);
+          emitAlerts(result.alerts);
+
+          // Career-milestone alerts need a real career total, so load it for watchlisted players in play
+          if (prefsRef.current.notifyCareerMilestones) {
+            const watched = new Set(prefsRef.current.favoritePlayerIds);
+            const needDetails = [...payload.awayPlayers, ...payload.homePlayers]
+              .filter((p) => !p.didNotPlay && watched.has(p.playerId))
+              .map((p) => findRosterPlayer(p.espnId, p.playerId))
+              .filter((r): r is NBAPlayer => Boolean(r) && !r?.detailsLoaded);
+            for (const r of needDetails.slice(0, 5)) void loadPlayerDetails(r.id, true);
+          }
+        } catch {
+          // A missed poll costs nothing: the next one compares against the last good snapshot
+        }
+      };
+
+      try {
+        for (let i = 0; i < liveGames.length; i += 3) {
+          await Promise.all(liveGames.slice(i, i + 3).map(pollOne));
+        }
+      } finally {
+        playerAlertPollRef.current = false;
+      }
+    },
+    [emitAlerts, loadPlayerDetails]
+  );
 
   // Fetch live NBA scoreboard for today's date from Express ESPN proxy
   const fetchLiveScoreboard = useCallback(async () => {
+    if (scoreboardInFlightRef.current) return;
+    scoreboardInFlightRef.current = true;
     setIsSyncingEspn(true);
     try {
-      const now = new Date();
-      const localDateParam = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(
-        now.getDate()
-      ).padStart(2, '0')}`;
-      const res = await fetch(`/api/nba/scoreboard?date=${localDateParam}`);
+      // No date parameter: the server picks today's slate in US Eastern time, which is how the NBA
+      // schedules games. A browser's local date is wrong for anyone outside that time zone.
+      const res = await fetch('/api/nba/scoreboard');
       if (!res.ok) throw new Error('Scoreboard fetch failed');
       const data = (await res.json()) as { source?: string; games?: LiveGame[] };
       if (data.source === 'espn' && Array.isArray(data.games)) {
-        setEspnSourceActive(true);
         const statusOrder: Record<LiveGame['status'], number> = {
           live: 0,
           scheduled: 1,
@@ -480,28 +596,53 @@ export default function App() {
         const sortedEspn = [...data.games].sort(
           (a, b) => statusOrder[a.status] - statusOrder[b.status]
         );
+        // What we had before this poll, or null when it was only the bundled sample games (nothing real to compare)
+        const previous = espnActiveRef.current ? gamesRef.current : null;
+        espnActiveRef.current = true;
+        gamesRef.current = sortedEspn;
+        setEspnSourceActive(true);
         setGames(sortedEspn);
         clearDataError('scoreboard');
+
+        if (previous) {
+          const before = new Map(previous.map((g) => [g.id, g]));
+          const now = new Date();
+          emitAlerts(
+            sortedEspn.flatMap((g) =>
+              detectGameAlerts(before.get(g.id), g, now, prefsRef.current, playersRef.current)
+            )
+          );
+        } else {
+          // Real data has arrived: any running demo is over
+          setDemoMode(false);
+          setAlerts((prev) => prev.filter((a) => !a.demo));
+        }
+        void pollPlayerAlerts(sortedEspn);
       } else {
         reportDataError('scoreboard', 'Live scores are temporarily unavailable.');
       }
     } catch {
       reportDataError('scoreboard', 'Live scores are temporarily unavailable.');
     } finally {
+      scoreboardInFlightRef.current = false;
+      setScoreboardAttempted(true);
       setIsSyncingEspn(false);
     }
-  }, [clearDataError, reportDataError]);
+  }, [clearDataError, reportDataError, emitAlerts, pollPlayerAlerts]);
 
   useEffect(() => {
     void fetchLiveScoreboard();
     void fetchLivePlayers();
   }, [fetchLiveScoreboard, fetchLivePlayers]);
 
-  // Auto-poll live ESPN scoreboard every 30s when live sync is running
+  // Auto-poll live ESPN scoreboard every 30s when live sync is running. This also runs while the first load
+  // has failed, so the app recovers by itself once ESPN comes back instead of waiting for "Sync Now".
   useEffect(() => {
-    if (!isLiveRunning || !espnSourceActive) return;
+    if (!isLiveRunning) return;
     const interval = window.setInterval(() => {
-      if (!document.hidden) void fetchLiveScoreboard();
+      if (document.hidden) return;
+      void fetchLiveScoreboard();
+      if (rosterSourceRef.current !== 'espn') void fetchLivePlayers();
     }, 30_000);
     // Catch up immediately when the user comes back to the tab
     const onVisibilityChange = () => {
@@ -512,7 +653,7 @@ export default function App() {
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [isLiveRunning, espnSourceActive, fetchLiveScoreboard]);
+  }, [isLiveRunning, fetchLiveScoreboard, fetchLivePlayers]);
 
   // Hydrate player details whenever a player detail modal opens
   useEffect(() => {
@@ -574,12 +715,6 @@ export default function App() {
       });
   }, [focusPlayer, games, teamMatchups]);
 
-  const dispatchMilestoneAlert = useCallback((alert: MilestoneAlert) => {
-    setAlerts((prev) => [alert, ...prev.filter((a) => a.id !== alert.id)].slice(0, 40));
-    setToastAlert(alert);
-    void sendBrowserNotification(alert.title, alert.detail);
-  }, []);
-
   // Auto-dismiss live push toast
   useEffect(() => {
     if (!toastAlert) return;
@@ -587,44 +722,55 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [toastAlert]);
 
-  // Fallback simulation ticks ONLY if ESPN live source is unavailable (offline/fallback mode)
+  // Demo mode: a clearly labelled simulation for when live scores are unavailable. It only runs when the
+  // user turns it on, and its alerts are marked as demo, never saved and never sent as notifications.
   useEffect(() => {
-    if (!isLiveRunning || espnSourceActive) return;
+    if (!demoMode || !isLiveRunning || espnSourceActive) return;
     const interval = window.setInterval(() => {
       tickRef.current += 1;
       const tick = tickRef.current;
-      let triggeredAlerts: MilestoneAlert[] = [];
+      // Work out the next step once, from the current state, outside of any state updater
+      const prevGames = gamesRef.current;
+      const step = advanceLiveSimulationTick(prevGames, playersRef.current, tick);
+      gamesRef.current = step.games;
+      playersRef.current = step.players;
+      setGames(step.games);
+      setPlayers(step.players);
 
-      setGames((prevGames) => {
-        let nextGamesOut = prevGames;
-        setPlayers((prevPlayers) => {
-          const step = advanceLiveSimulationTick(prevGames, prevPlayers, tick);
-          nextGamesOut = step.games;
-          triggeredAlerts = step.newAlerts;
-          return step.players;
-        });
-        return nextGamesOut;
-      });
-
-      if (triggeredAlerts.length > 0) {
-        const currentPrefs = prefsRef.current;
-        for (const ev of triggeredAlerts) {
-          if (
-            shouldTriggerNotification(
-              ev.eventType,
-              ev.playerId,
-              currentPrefs,
-              currentPrefs.favoritePlayerIds
-            )
-          ) {
-            dispatchMilestoneAlert(ev);
-          }
-        }
-      }
-    }, 9000);
+      const wants = prefsRef.current;
+      const before = new Map(prevGames.map((g) => [g.id, g]));
+      const now = new Date();
+      const found = [
+        ...step.newAlerts.filter((a) =>
+          shouldTriggerNotification(a.eventType, a.playerId, wants, wants.favoritePlayerIds)
+        ),
+        ...step.games.flatMap((g) => detectGameAlerts(before.get(g.id), g, now, wants, step.players)),
+      ];
+      emitAlerts(
+        found.map((a) => ({ ...a, id: `demo:${tick}:${a.id}`, demo: true, title: `Demo: ${a.title}` }))
+      );
+    }, 3000);
 
     return () => window.clearInterval(interval);
-  }, [isLiveRunning, espnSourceActive, dispatchMilestoneAlert]);
+  }, [demoMode, isLiveRunning, espnSourceActive, emitAlerts]);
+
+  const handleToggleDemo = useCallback(() => {
+    if (!demoMode) {
+      setDemoMode(true);
+      return;
+    }
+    setDemoMode(false);
+    setAlerts((prev) => prev.filter((a) => !a.demo));
+    setToastAlert((t) => (t?.demo ? null : t));
+    // Put the sample games back the way they were before the demo moved them
+    tickRef.current = 0;
+    gamesRef.current = INITIAL_LIVE_GAMES;
+    setGames(INITIAL_LIVE_GAMES);
+    if (rosterSourceRef.current === 'cached') {
+      playersRef.current = NBA_PLAYERS;
+      setPlayers(NBA_PLAYERS);
+    }
+  }, [demoMode]);
 
   const recordSelectedPlayerIdentity = useCallback(
     (playerId: string, fallbackMeta?: { espnId?: string | null; name?: string | null }) => {
@@ -976,7 +1122,7 @@ export default function App() {
       eventType: 'triple_double',
       title: `Milestone Alert — ${topPlayer?.name ?? 'Nikola Jokic'} Scoring Watch`,
       detail: `${topPlayer?.seasonStats.ppg.toFixed(1) ?? '30.0'} PPG · ${topPlayer?.seasonStats.rpg.toFixed(1) ?? '10.0'} RPG · ${topPlayer?.seasonStats.apg.toFixed(1) ?? '8.0'} APG (${seasonLabel} ESPN Live Feed).`,
-      createdAt: 'Just now',
+      createdAt: new Date().toISOString(),
       read: false,
     };
     dispatchMilestoneAlert(testAlert);
@@ -1164,6 +1310,9 @@ export default function App() {
               isLiveRunning={isLiveRunning}
               isSyncingEspn={isSyncingEspn}
               espnSourceActive={espnSourceActive}
+              isSampleData={scoreboardAttempted && !espnSourceActive}
+              demoMode={demoMode}
+              onToggleDemo={handleToggleDemo}
               favoritePlayerIds={preferences.favoritePlayerIds}
               expandedGameId={liveGameLock.expandedGameId}
               boxTeamTab={liveGameLock.boxTeamTab}

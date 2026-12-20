@@ -191,8 +191,11 @@ export interface MilestoneAlert {
   eventType: AlertEventType;
   title: string;
   detail: string;
+  /** ISO timestamp for alerts created by the app. Older saved alerts may hold a label like "Just now". */
   createdAt: string;
   read: boolean;
+  /** Produced by the demo simulation, never by real games. Never saved, never sent as a browser notification. */
+  demo?: boolean;
 }
 
 export interface NotificationSettings {

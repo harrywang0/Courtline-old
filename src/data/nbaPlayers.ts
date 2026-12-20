@@ -28,6 +28,9 @@ interface PlayerSeed {
 }
 
 const SEASONS = ['2021-22', '2022-23', '2023-24', '2024-25', '2025-26'] as const;
+
+/** Season the bundled player snapshot describes. Shown whenever live ESPN data is unavailable. */
+export const FALLBACK_SEASON_LABEL: string = SEASONS[SEASONS.length - 1];
 const OPPONENTS = ['BOS', 'DEN', 'OKC', 'LAL', 'MIL', 'NYK', 'DAL', 'MIN', 'CLE', 'GSW', 'PHX', 'MIA', 'PHI', 'SAC', 'ORL', 'IND', 'HOU', 'MEM', 'SAS', 'LAC'];
 const GAME_SCHEDULE: { label: string; iso: string; isBackToBack: boolean; daysRest: number | null }[] = [
   { label: 'Oct 24', iso: '2026-10-25T00:00:00Z', isBackToBack: false, daysRest: null },

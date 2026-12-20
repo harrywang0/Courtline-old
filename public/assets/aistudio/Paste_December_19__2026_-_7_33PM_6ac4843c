@@ -1,0 +1,1662 @@
+diff -ruN a/package.json b/package.json
+--- a/package.json	2026-12-19 19:20:56.000000000 -0500
++++ b/package.json	2026-12-19 19:25:31.000000000 -0500
+@@ -5,11 +5,12 @@
+   "type": "module",
+   "scripts": {
+     "dev": "tsx server.ts",
+-    "start": "tsx server.ts",
++    "start": "NODE_ENV=production tsx server.ts",
+     "build": "vite build",
+     "preview": "vite preview",
+     "clean": "rm -rf dist server.js",
+-    "lint": "tsc --noEmit"
++    "lint": "tsc --noEmit",
++    "test": "tsx --test firestore.rules.test.ts server/*.test.ts src/utils/*.test.ts"
+   },
+   "dependencies": {
+     "@firebase/eslint-plugin-security-rules": "^0.0.2",
+diff -ruN a/server/infra.test.ts b/server/infra.test.ts
+--- a/server/infra.test.ts	1969-12-31 19:00:00.000000000 -0500
++++ b/server/infra.test.ts	2026-12-19 19:24:23.000000000 -0500
+@@ -0,0 +1,267 @@
++import assert from 'node:assert/strict';
++import { describe, it } from 'node:test';
++import type { NextFunction, Request, Response } from 'express';
++import {
++  createCachedLoader,
++  createRateLimiter,
++  envInt,
++  mapLimit,
++  parseTrustProxy,
++  TtlCache,
++  UpstreamUnavailableError,
++} from './infra';
++
++function fakeClock(start = 1_000) {
++  let t = start;
++  return { now: () => t, advance: (ms: number) => void (t += ms) };
++}
++
++const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
++
++describe('TtlCache', () => {
++  it('expires entries after their ttl', () => {
++    const clock = fakeClock();
++    const cache = new TtlCache<string>(10, clock.now);
++    cache.set('a', 'x', 100);
++    assert.equal(cache.get('a'), 'x');
++    clock.advance(99);
++    assert.equal(cache.get('a'), 'x');
++    clock.advance(1);
++    assert.equal(cache.get('a'), undefined);
++    assert.equal(cache.size, 0);
++  });
++
++  it('never grows past maxEntries and evicts the least recently used key', () => {
++    const cache = new TtlCache<number>(3, fakeClock().now);
++    cache.set('a', 1, 1000);
++    cache.set('b', 2, 1000);
++    cache.set('c', 3, 1000);
++    cache.get('a'); // touch: b is now the oldest
++    cache.set('d', 4, 1000);
++    assert.equal(cache.size, 3);
++    assert.equal(cache.get('b'), undefined);
++    assert.equal(cache.get('a'), 1);
++    assert.equal(cache.get('c'), 3);
++    assert.equal(cache.get('d'), 4);
++  });
++
++  it('stays bounded under a flood of distinct keys', () => {
++    const cache = new TtlCache<number>(50, fakeClock().now);
++    for (let i = 0; i < 5000; i += 1) cache.set(`id-${i}`, i, 60_000);
++    assert.equal(cache.size, 50);
++  });
++
++  it('prefers dropping expired entries over live ones when full', () => {
++    const clock = fakeClock();
++    const cache = new TtlCache<number>(2, clock.now);
++    cache.set('short', 1, 10);
++    cache.set('long', 2, 1000);
++    clock.advance(20);
++    cache.set('new', 3, 1000);
++    assert.equal(cache.get('long'), 2);
++    assert.equal(cache.get('new'), 3);
++  });
++});
++
++describe('createCachedLoader', () => {
++  const make = (overrides = {}) => {
++    const clock = fakeClock();
++    const loader = createCachedLoader<string>({
++      maxEntries: 10,
++      ttlMs: 1000,
++      failTtlMs: 200,
++      now: clock.now,
++      ...overrides,
++    });
++    return { clock, loader };
++  };
++
++  it('serves repeat calls from cache until the ttl passes', async () => {
++    const { clock, loader } = make();
++    let calls = 0;
++    const load = async () => `v${++calls}`;
++    assert.equal(await loader.load('k', load), 'v1');
++    assert.equal(await loader.load('k', load), 'v1');
++    clock.advance(1000);
++    assert.equal(await loader.load('k', load), 'v2');
++    assert.equal(calls, 2);
++  });
++
++  it('shares one upstream call between concurrent requests for a key', async () => {
++    const { loader } = make();
++    let calls = 0;
++    const load = async () => {
++      calls += 1;
++      await tick();
++      return 'shared';
++    };
++    const results = await Promise.all(Array.from({ length: 25 }, () => loader.load('k', load)));
++    assert.equal(calls, 1);
++    assert.ok(results.every((r) => r === 'shared'));
++  });
++
++  it('does not coalesce different keys', async () => {
++    const { loader } = make();
++    let calls = 0;
++    const load = async () => `v${++calls}`;
++    await Promise.all([loader.load('a', load), loader.load('b', load)]);
++    assert.equal(calls, 2);
++  });
++
++  it('replays a failure during the cool-down, then retries upstream', async () => {
++    const { clock, loader } = make();
++    let calls = 0;
++    const load = async () => {
++      calls += 1;
++      if (calls === 1) throw new Error('boom');
++      return 'recovered';
++    };
++    await assert.rejects(() => loader.load('k', load), /boom/);
++    for (let i = 0; i < 5; i += 1) {
++      await assert.rejects(() => loader.load('k', load), (e: unknown) => e instanceof UpstreamUnavailableError);
++    }
++    assert.equal(calls, 1, 'repeat requests must not hit upstream while cooling down');
++    clock.advance(200);
++    assert.equal(await loader.load('k', load), 'recovered');
++    assert.equal(calls, 2);
++  });
++
++  it('gives every concurrent caller the failure but only calls upstream once', async () => {
++    const { loader } = make();
++    let calls = 0;
++    const load = async () => {
++      calls += 1;
++      await tick();
++      throw new Error('down');
++    };
++    const settled = await Promise.allSettled(Array.from({ length: 10 }, () => loader.load('k', load)));
++    assert.equal(calls, 1);
++    assert.ok(settled.every((s) => s.status === 'rejected'));
++  });
++
++  it('does not wedge a key when the loader throws synchronously', async () => {
++    const { clock, loader } = make();
++    let calls = 0;
++    const load = (() => {
++      calls += 1;
++      if (calls === 1) throw new Error('sync boom');
++      return Promise.resolve('ok');
++    }) as () => Promise<string>;
++    await assert.rejects(() => loader.load('k', load), /sync boom/);
++    clock.advance(200);
++    assert.equal(await loader.load('k', load), 'ok');
++  });
++
++  it('supports a value-dependent ttl and externally set values', async () => {
++    const clock = fakeClock();
++    const loader = createCachedLoader<{ final: boolean }>({
++      maxEntries: 10,
++      ttlMs: (v) => (v.final ? 10_000 : 100),
++      failTtlMs: 50,
++      now: clock.now,
++    });
++    let calls = 0;
++    const live = async () => ({ final: (calls += 1) > 5 });
++    await loader.load('live', live);
++    clock.advance(100);
++    await loader.load('live', live);
++    assert.equal(calls, 2, 'a live value expires quickly');
++
++    loader.set('done', { final: true });
++    clock.advance(5_000);
++    assert.deepEqual(await loader.load('done', async () => ({ final: false })), { final: true });
++  });
++});
++
++describe('mapLimit', () => {
++  it('preserves order and never exceeds the concurrency limit', async () => {
++    let active = 0;
++    let peak = 0;
++    const out = await mapLimit(Array.from({ length: 20 }, (_, i) => i), 5, async (n) => {
++      active += 1;
++      peak = Math.max(peak, active);
++      await tick();
++      active -= 1;
++      return n * 2;
++    });
++    assert.deepEqual(out, Array.from({ length: 20 }, (_, i) => i * 2));
++    assert.equal(peak, 5);
++  });
++
++  it('handles empty input', async () => {
++    assert.deepEqual(await mapLimit([], 5, async (x) => x), []);
++  });
++});
++
++describe('createRateLimiter', () => {
++  function run(limiter: ReturnType<typeof createRateLimiter>, ip: string) {
++    const headers: Record<string, string> = {};
++    const result = { status: 200, body: undefined as unknown, passed: false };
++    const req = { ip } as Request;
++    const res = {
++      setHeader: (k: string, v: string) => void (headers[k] = v),
++      status(code: number) {
++        result.status = code;
++        return this;
++      },
++      json(body: unknown) {
++        result.body = body;
++        return this;
++      },
++    } as unknown as Response;
++    const next: NextFunction = () => {
++      result.passed = true;
++    };
++    limiter(req, res, next);
++    return { ...result, headers };
++  }
++
++  it('allows up to max requests per window then answers 429 with Retry-After', () => {
++    const clock = fakeClock();
++    const limiter = createRateLimiter({ windowMs: 60_000, max: 3, now: clock.now });
++    for (let i = 0; i < 3; i += 1) assert.equal(run(limiter, '1.1.1.1').passed, true);
++    const blocked = run(limiter, '1.1.1.1');
++    assert.equal(blocked.passed, false);
++    assert.equal(blocked.status, 429);
++    assert.equal(blocked.headers['Retry-After'], '60');
++    assert.equal(blocked.headers['RateLimit-Remaining'], '0');
++  });
++
++  it('tracks clients independently and resets after the window', () => {
++    const clock = fakeClock();
++    const limiter = createRateLimiter({ windowMs: 1000, max: 1, now: clock.now });
++    assert.equal(run(limiter, 'a').passed, true);
++    assert.equal(run(limiter, 'a').status, 429);
++    assert.equal(run(limiter, 'b').passed, true);
++    clock.advance(1000);
++    assert.equal(run(limiter, 'a').passed, true);
++  });
++
++  it('bounds its own memory when flooded with distinct clients', () => {
++    const clock = fakeClock();
++    const limiter = createRateLimiter({ windowMs: 60_000, max: 5, maxKeys: 100, now: clock.now });
++    for (let i = 0; i < 10_000; i += 1) assert.equal(run(limiter, `10.0.${i >> 8}.${i & 255}`).passed, true);
++    // A client that was just seen is still tracked and still limited
++    for (let i = 0; i < 5; i += 1) run(limiter, 'victim');
++    assert.equal(run(limiter, 'victim').status, 429);
++  });
++});
++
++describe('env helpers', () => {
++  it('parseTrustProxy defaults to one hop only in production', () => {
++    assert.equal(parseTrustProxy(undefined, true), 1);
++    assert.equal(parseTrustProxy(undefined, false), false);
++    assert.equal(parseTrustProxy('', true), 1);
++  });
++  it('parseTrustProxy honours explicit values', () => {
++    assert.equal(parseTrustProxy('false', true), false);
++    assert.equal(parseTrustProxy('0', true), false);
++    assert.equal(parseTrustProxy('2', false), 2);
++    assert.equal(parseTrustProxy('true', false), true);
++    assert.equal(parseTrustProxy('loopback', false), 'loopback');
++  });
++  it('envInt falls back on missing, zero, negative or non-integer input', () => {
++    assert.equal(envInt('45', 10), 45);
++    for (const bad of [undefined, '', '0', '-3', '2.5', 'abc']) assert.equal(envInt(bad, 10), 10);
++  });
++});
+diff -ruN a/server/infra.ts b/server/infra.ts
+--- a/server/infra.ts	1969-12-31 19:00:00.000000000 -0500
++++ b/server/infra.ts	2026-12-19 19:23:58.000000000 -0500
+@@ -0,0 +1,224 @@
++import type { NextFunction, Request, RequestHandler, Response } from 'express';
++
++type Clock = () => number;
++
++/**
++ * Bounded cache with per-entry expiry. Least-recently-used entries are evicted once `maxEntries`
++ * is exceeded, so a client probing many different ids can never grow memory without limit.
++ */
++export class TtlCache<T> {
++  private readonly entries = new Map<string, { value: T; expiresAt: number }>();
++
++  constructor(
++    private readonly maxEntries: number,
++    private readonly now: Clock = Date.now
++  ) {}
++
++  get size(): number {
++    return this.entries.size;
++  }
++
++  get(key: string): T | undefined {
++    const entry = this.entries.get(key);
++    if (!entry) return undefined;
++    if (entry.expiresAt <= this.now()) {
++      this.entries.delete(key);
++      return undefined;
++    }
++    // Re-insert so Map iteration order doubles as recency order
++    this.entries.delete(key);
++    this.entries.set(key, entry);
++    return entry.value;
++  }
++
++  set(key: string, value: T, ttlMs: number): void {
++    this.entries.delete(key);
++    this.entries.set(key, { value, expiresAt: this.now() + ttlMs });
++    if (this.entries.size > this.maxEntries) this.evict();
++  }
++
++  private evict(): void {
++    const t = this.now();
++    for (const [key, entry] of this.entries) {
++      if (entry.expiresAt <= t) this.entries.delete(key);
++    }
++    while (this.entries.size > this.maxEntries) {
++      const oldest = this.entries.keys().next();
++      if (oldest.done) break;
++      this.entries.delete(oldest.value);
++    }
++  }
++}
++
++/** Thrown for a key whose upstream load failed moments ago and is still in its cool-down. */
++export class UpstreamUnavailableError extends Error {
++  constructor(message: string) {
++    super(message);
++    this.name = 'UpstreamUnavailableError';
++  }
++}
++
++export interface CachedLoaderOptions<T> {
++  /** Max distinct keys kept, for both successes and recent failures. */
++  maxEntries: number;
++  /** How long a successful value stays fresh. May depend on the value (e.g. finished games). */
++  ttlMs: number | ((value: T) => number);
++  /** After a failed load, replay the failure for this long instead of calling upstream again. */
++  failTtlMs: number;
++  now?: Clock;
++}
++
++export interface CachedLoader<T> {
++  /** Return the cached value, join an identical in-flight load, or run `loader` exactly once. */
++  load(key: string, loader: () => Promise<T>): Promise<T>;
++  /** Store a value obtained elsewhere (uses the same TTL rule as `load`). */
++  set(key: string, value: T): void;
++}
++
++/**
++ * Wraps an upstream call with three protections:
++ *  - TTL + LRU cache for successes,
++ *  - single-flight: concurrent calls for one key share one upstream request,
++ *  - negative cache: a failure is remembered briefly so a down upstream isn't hammered.
++ */
++export function createCachedLoader<T>(options: CachedLoaderOptions<T>): CachedLoader<T> {
++  const now = options.now ?? Date.now;
++  const cache = new TtlCache<T>(options.maxEntries, now);
++  const failures = new TtlCache<string>(options.maxEntries, now);
++  const inflight = new Map<string, Promise<T>>();
++  const ttlFor = (value: T): number =>
++    typeof options.ttlMs === 'function' ? options.ttlMs(value) : options.ttlMs;
++
++  return {
++    load(key, loader) {
++      const hit = cache.get(key);
++      if (hit !== undefined) return Promise.resolve(hit);
++
++      const failedWith = failures.get(key);
++      if (failedWith !== undefined) return Promise.reject(new UpstreamUnavailableError(failedWith));
++
++      const pending = inflight.get(key);
++      if (pending) return pending;
++
++      // `Promise.resolve().then(loader)` defers the call by a microtask, so the inflight entry is
++      // always registered before `finally` can clear it, even if `loader` throws synchronously.
++      const promise = Promise.resolve()
++        .then(loader)
++        .then(
++          (value) => {
++            cache.set(key, value, ttlFor(value));
++            return value;
++          },
++          (error: unknown) => {
++            failures.set(key, error instanceof Error ? error.message : 'Upstream request failed', options.failTtlMs);
++            throw error;
++          }
++        )
++        .finally(() => {
++          inflight.delete(key);
++        });
++      inflight.set(key, promise);
++      return promise;
++    },
++    set(key, value) {
++      cache.set(key, value, ttlFor(value));
++    },
++  };
++}
++
++/** Like Promise.all(items.map(fn)) but never runs more than `limit` calls at once. */
++export async function mapLimit<T, R>(
++  items: readonly T[],
++  limit: number,
++  fn: (item: T, index: number) => Promise<R>
++): Promise<R[]> {
++  const results = new Array<R>(items.length);
++  let next = 0;
++  const worker = async (): Promise<void> => {
++    for (;;) {
++      const index = next;
++      next += 1;
++      if (index >= items.length) return;
++      results[index] = await fn(items[index], index);
++    }
++  };
++  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker);
++  await Promise.all(workers);
++  return results;
++}
++
++export interface RateLimiterOptions {
++  windowMs: number;
++  max: number;
++  /** Upper bound on tracked clients, so the limiter's own memory is bounded too. */
++  maxKeys?: number;
++  now?: Clock;
++}
++
++/**
++ * Fixed-window, per-client request limiter. Clients are keyed by `req.ip`, which is only the real
++ * client address when Express `trust proxy` matches your deployment (see parseTrustProxy).
++ */
++export function createRateLimiter(options: RateLimiterOptions): RequestHandler {
++  const now = options.now ?? Date.now;
++  const maxKeys = options.maxKeys ?? 10_000;
++  const windows = new Map<string, { count: number; resetAt: number }>();
++
++  const sweep = (t: number): void => {
++    for (const [key, w] of windows) {
++      if (w.resetAt <= t) windows.delete(key);
++    }
++    // Still full of live windows: drop the oldest clients rather than grow
++    while (windows.size >= maxKeys) {
++      const oldest = windows.keys().next();
++      if (oldest.done) break;
++      windows.delete(oldest.value);
++    }
++  };
++
++  return (req: Request, res: Response, next: NextFunction) => {
++    const t = now();
++    const key = req.ip ?? req.socket?.remoteAddress ?? 'unknown';
++    let w = windows.get(key);
++    if (!w || w.resetAt <= t) {
++      if (!w && windows.size >= maxKeys) sweep(t);
++      w = { count: 0, resetAt: t + options.windowMs };
++      windows.set(key, w);
++    }
++    w.count += 1;
++
++    const resetSeconds = Math.max(1, Math.ceil((w.resetAt - t) / 1000));
++    res.setHeader('RateLimit-Limit', String(options.max));
++    res.setHeader('RateLimit-Remaining', String(Math.max(0, options.max - w.count)));
++    res.setHeader('RateLimit-Reset', String(resetSeconds));
++
++    if (w.count > options.max) {
++      res.setHeader('Retry-After', String(resetSeconds));
++      res.status(429).json({ error: 'Too many requests. Please slow down and retry shortly.' });
++      return;
++    }
++    next();
++  };
++}
++
++/**
++ * Translate the TRUST_PROXY env var into an Express `trust proxy` value.
++ *  - unset: one proxy hop in production (Cloud Run, Heroku, most PaaS), none in development
++ *  - "false"/"0": trust nothing (use when the server is exposed directly to the internet)
++ *  - "true": trust every hop (spoofable; avoid), a number: that many hops, anything else: passed
++ *    through to Express (e.g. "loopback", "10.0.0.0/8")
++ */
++export function parseTrustProxy(value: string | undefined, isProd: boolean): boolean | number | string {
++  if (value === undefined || value.trim() === '') return isProd ? 1 : false;
++  const v = value.trim();
++  if (v === 'false') return false;
++  if (v === 'true') return true;
++  if (/^\d+$/.test(v)) return Number(v) === 0 ? false : Number(v);
++  return v;
++}
++
++/** Positive integer from an env var, or the default when unset/invalid. */
++export function envInt(value: string | undefined, fallback: number): number {
++  const n = Number(value);
++  return Number.isInteger(n) && n > 0 ? n : fallback;
++}
+diff -ruN a/server.ts b/server.ts
+--- a/server.ts	2026-12-19 19:20:56.000000000 -0500
++++ b/server.ts	2026-12-19 19:27:47.000000000 -0500
+@@ -4,12 +4,13 @@
+ import path from 'node:path';
+ import { fileURLToPath } from 'node:url';
+ import { createServer as createViteServer } from 'vite';
+-import { NBA_PLAYERS } from './src/data/nbaPlayers';
++import { NBA_PLAYERS, FALLBACK_SEASON_LABEL } from './src/data/nbaPlayers';
+ import {
+   buildOpponentSplitFromRecentGames,
+   extractPlayerPlusMinusMap,
+   filterScoreboardEventsForDate,
+   formatNbaEasternDateParam,
++  isEspnSummaryFinal,
+   normalizeEspnTeamCode,
+   parseEspnAthleteGameLog,
+   parseEspnAthleteStats,
+@@ -29,52 +30,83 @@
+   type EspnTeamScheduleResponse,
+ } from './src/utils/espnParsers';
+ import type { NBAPlayer } from './src/types/nba';
++import { getNbaSeason, isValidEspnDateParam } from './src/utils/nbaSeason';
++import {
++  createCachedLoader,
++  createRateLimiter,
++  envInt,
++  mapLimit,
++  parseTrustProxy,
++} from './server/infra';
+ 
+ const __filename = fileURLToPath(import.meta.url);
+ const __dirname = path.dirname(__filename);
+ 
+-interface CacheEntry<T> {
+-  fetchedAt: number;
+-  payload: T;
+-}
+-
+ const SCOREBOARD_TTL_MS = 20_000;
+ const PLAYERS_TTL_MS = 10 * 60_000;
+ const PLAYER_DETAIL_TTL_MS = 5 * 60_000;
+ const GAME_BOXSCORE_TTL_MS = 25_000;
+-const EVENT_PLUS_MINUS_TTL_MS = 6 * 60 * 60_000;
++const FINAL_GAME_BOXSCORE_TTL_MS = 10 * 60_000;
++const LIVE_PLUS_MINUS_TTL_MS = 30_000;
++const FINAL_PLUS_MINUS_TTL_MS = 6 * 60 * 60_000;
+ const TEAM_NEXT_GAME_TTL_MS = 5 * 60_000;
+ const OPPONENT_SPLIT_TTL_MS = 15 * 60_000;
+ 
+-const scoreboardCache = new Map<string, CacheEntry<unknown>>();
+-let playersCache: CacheEntry<unknown> | null = null;
+-const playerDetailCache = new Map<string, CacheEntry<unknown>>();
+-const gameSummaryCache = new Map<string, CacheEntry<unknown>>();
+-const eventPlusMinusCache = new Map<string, CacheEntry<Record<string, number>>>();
+-const teamNextGameCache = new Map<string, CacheEntry<unknown>>();
+-const opponentSplitCache = new Map<string, CacheEntry<unknown>>();
++// After an upstream failure, answer from the remembered failure for this long instead of retrying
++const UPSTREAM_FAILURE_COOLDOWN_MS = 15_000;
++const PLUS_MINUS_FAILURE_COOLDOWN_MS = 60_000;
++// Concurrent ESPN box-score lookups allowed per player-detail request
++const BOXSCORE_CONCURRENCY = 4;
++
++// Every cache is bounded: ids come from the URL, so an unbounded Map is a memory leak waiting for a scanner.
++// Each loader also shares one upstream request between concurrent callers for the same key.
++const scoreboardLoader = createCachedLoader<object>({
++  maxEntries: 60,
++  ttlMs: SCOREBOARD_TTL_MS,
++  failTtlMs: UPSTREAM_FAILURE_COOLDOWN_MS,
++});
++const playersLoader = createCachedLoader<object>({
++  maxEntries: 4,
++  ttlMs: PLAYERS_TTL_MS,
++  failTtlMs: UPSTREAM_FAILURE_COOLDOWN_MS,
++});
++const playerDetailLoader = createCachedLoader<object>({
++  maxEntries: 500,
++  ttlMs: PLAYER_DETAIL_TTL_MS,
++  failTtlMs: UPSTREAM_FAILURE_COOLDOWN_MS,
++});
++// `final` decides how long a box score may be reused: a finished game never changes, a live one does.
++interface CachedBoxScore {
++  payload: object;
++  final: boolean;
++}
++const gameSummaryLoader = createCachedLoader<CachedBoxScore>({
++  maxEntries: 300,
++  ttlMs: (v) => (v.final ? FINAL_GAME_BOXSCORE_TTL_MS : GAME_BOXSCORE_TTL_MS),
++  failTtlMs: UPSTREAM_FAILURE_COOLDOWN_MS,
++});
++interface CachedPlusMinus {
++  map: Record<string, number>;
++  final: boolean;
++}
++const eventPlusMinusLoader = createCachedLoader<CachedPlusMinus>({
++  maxEntries: 2000,
++  ttlMs: (v) => (v.final ? FINAL_PLUS_MINUS_TTL_MS : LIVE_PLUS_MINUS_TTL_MS),
++  failTtlMs: PLUS_MINUS_FAILURE_COOLDOWN_MS,
++});
++const teamNextGameLoader = createCachedLoader<object>({
++  maxEntries: 64,
++  ttlMs: TEAM_NEXT_GAME_TTL_MS,
++  failTtlMs: UPSTREAM_FAILURE_COOLDOWN_MS,
++});
++const opponentSplitLoader = createCachedLoader<object>({
++  maxEntries: 500,
++  ttlMs: OPPONENT_SPLIT_TTL_MS,
++  failTtlMs: UPSTREAM_FAILURE_COOLDOWN_MS,
++});
+ 
+ const curatedById = new Map<string, NBAPlayer>(NBA_PLAYERS.map((p) => [p.id, p]));
+ 
+-async function getEventPlusMinusMap(eventId: string): Promise<Record<string, number> | null> {
+-  const now = Date.now();
+-  const cached = eventPlusMinusCache.get(eventId);
+-  if (cached && now - cached.fetchedAt < EVENT_PLUS_MINUS_TTL_MS) {
+-    return cached.payload;
+-  }
+-  try {
+-    const summaryRaw = await fetchJsonWithTimeout<EspnGameSummaryResponse>(
+-      `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=${eventId}`,
+-      3500
+-    );
+-    const pmMap = extractPlayerPlusMinusMap(summaryRaw);
+-    eventPlusMinusCache.set(eventId, { fetchedAt: now, payload: pmMap });
+-    return pmMap;
+-  } catch {
+-    return null;
+-  }
+-}
+-
+ async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 6000): Promise<T> {
+   const controller = new AbortController();
+   const timer = setTimeout(() => controller.abort(), timeoutMs);
+@@ -92,400 +124,440 @@
+   }
+ }
+ 
+-async function startServer() {
+-  const app = express();
+-  const port = Number(process.env.PORT ?? 3000);
+-  const isProd = process.env.NODE_ENV === 'production';
++async function getEventPlusMinusMap(eventId: string): Promise<Record<string, number> | null> {
++  try {
++    const entry = await eventPlusMinusLoader.load(eventId, async () => {
++      const summaryRaw = await fetchJsonWithTimeout<EspnGameSummaryResponse>(
++        `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=${eventId}`,
++        3500
++      );
++      return { map: extractPlayerPlusMinusMap(summaryRaw), final: isEspnSummaryFinal(summaryRaw) };
++    });
++    return entry.map;
++  } catch {
++    return null;
++  }
++}
+ 
+-  // 1. Live NBA Scoreboard (today's games only — never show yesterday's games)
+-  app.get('/api/nba/scoreboard', async (req, res) => {
+-    const requestedDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+-    const dateParam = /^\d{8}$/.test(requestedDate)
+-      ? requestedDate
+-      : formatNbaEasternDateParam(new Date());
+-
+-    const now = Date.now();
+-    const cached = scoreboardCache.get(dateParam);
+-    if (cached && now - cached.fetchedAt < SCOREBOARD_TTL_MS) {
+-      res.json(cached.payload);
+-      return;
++async function loadPlayerDetail(espnId: string) {
++  const [statsRaw, gamelogRaw] = await Promise.all([
++    fetchJsonWithTimeout<EspnAthleteStatsResponse>(
++      `https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/${espnId}/stats`,
++      6000
++    ),
++    fetchJsonWithTimeout<EspnGameLogResponse>(
++      `https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/${espnId}/gamelog`,
++      6000
++    ).catch(() => ({}) as EspnGameLogResponse),
++  ]);
++
++  const statsParsed = parseEspnAthleteStats(statsRaw);
++  let logParsed = parseEspnAthleteGameLog(gamelogRaw, undefined, 20);
++
++  // If current season has fewer than 20 games played, top up from the previous regular season
++  if (logParsed.last20.length < 20) {
++    const latestSeasonYear =
++      Number(statsParsed.history[statsParsed.history.length - 1]?.season?.slice(0, 4)) + 1 ||
++      getNbaSeason().endYear;
++    const prevSeasonParam = latestSeasonYear - 1;
++    const prevRaw = await fetchJsonWithTimeout<EspnGameLogResponse>(
++      `https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/${espnId}/gamelog?season=${prevSeasonParam}`,
++      5000
++    ).catch(() => undefined);
++    if (prevRaw) {
++      logParsed = parseEspnAthleteGameLog(gamelogRaw, prevRaw, 20);
+     }
++  }
+ 
+-    try {
+-      const todayData = await fetchJsonWithTimeout<{ events?: EspnScoreboardEvent[] }>(
+-        `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${dateParam}`,
+-        5000
+-      );
+-      const validEvents = filterScoreboardEventsForDate(todayData.events ?? [], dateParam);
+-      const games = parseEspnScoreboardEvents(validEvents);
+-
+-      const payload = {
+-        source: 'espn' as const,
+-        date: dateParam,
+-        fetchedAt: new Date().toISOString(),
+-        games,
+-      };
+-      scoreboardCache.set(dateParam, { fetchedAt: now, payload });
+-      res.json(payload);
+-    } catch {
+-      res.json({
+-        source: 'fallback',
+-        date: dateParam,
+-        fetchedAt: new Date().toISOString(),
+-        games: [],
+-      });
++  // Hydrate exact per-game +/- from cached ESPN game boxscore summaries. A few lookups at a time,
++  // so one page view can't fan out ~20 simultaneous requests to ESPN.
++  const hydratedLast20 = await mapLimit(logParsed.last20, BOXSCORE_CONCURRENCY, async (entry) => {
++    const eventMatch = entry.gameId.match(/^espn-(\d+)$/);
++    if (!eventMatch) return entry;
++    const pmMap = await getEventPlusMinusMap(eventMatch[1]);
++    if (pmMap && pmMap[espnId] !== undefined) {
++      return { ...entry, plusMinus: pmMap[espnId] };
+     }
++    return entry;
+   });
++  const hydratedLast10 = hydratedLast20.slice(-10);
+ 
+-  // 2. All Active NBA Players (~490+ players) with live current-season ESPN stats
+-  app.get('/api/nba/players', async (_req, res) => {
+-    const now = Date.now();
+-    if (playersCache && now - playersCache.fetchedAt < PLAYERS_TTL_MS) {
+-      res.json(playersCache.payload);
+-      return;
+-    }
++  return {
++    source: 'espn' as const,
++    espnId,
++    fetchedAt: new Date().toISOString(),
++    history: statsParsed.history,
++    careerStats: statsParsed.careerStats,
++    careerPointsTotal: statsParsed.careerPointsTotal,
++    last20: hydratedLast20,
++    last10: hydratedLast10,
++    seasonHighPts: logParsed.seasonHighPts,
++  };
++}
+ 
+-    try {
+-      const raw = await fetchJsonWithTimeout<EspnByAthleteResponse>(
+-        'https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/statistics/byathlete?region=us&lang=en&contentorigin=espn&isqualified=false&page=1&limit=500&sort=offensive.avgPoints:desc',
+-        8000
+-      );
+-      const parsed = parseEspnByAthleteResponse(raw, curatedById);
+-      if (parsed.players.length === 0) {
+-        throw new Error('Empty ESPN athlete response');
+-      }
+-      const payload = {
+-        source: 'espn' as const,
+-        season: parsed.season,
+-        totalCount: parsed.players.length,
+-        fetchedAt: new Date().toISOString(),
+-        players: parsed.players,
+-      };
+-      playersCache = { fetchedAt: now, payload };
+-      res.json(payload);
+-    } catch {
+-      res.json({
+-        source: 'fallback' as const,
+-        season: '2025-26',
+-        totalCount: NBA_PLAYERS.length,
+-        fetchedAt: new Date().toISOString(),
+-        players: NBA_PLAYERS,
+-      });
+-    }
+-  });
++async function loadOpponentSplit(espnId: string, normOpp: string) {
++  const currentRaw = await fetchJsonWithTimeout<EspnAthleteSplitsResponse>(
++    `https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/${espnId}/splits`,
++    6000
++  );
++
++  const seasonFilter = (currentRaw.filters ?? []).find((f) => f.name === 'season');
++  const fallbackSeason = getNbaSeason();
++  const currentYearVal = seasonFilter?.value ?? String(fallbackSeason.endYear);
++  const allCareerSeasonOptions = (seasonFilter?.options ?? []).filter((o) => Boolean(o.value));
++  const seasonOptions = allCareerSeasonOptions.slice(0, 5);
++  const currentOption = allCareerSeasonOptions.find((o) => o.value === currentYearVal);
++  const currentLabel = currentOption?.displayValue ?? fallbackSeason.label;
++
++  const priorOptions = seasonOptions
++    .filter((o) => o.value && o.value !== currentYearVal)
++    .slice(0, 4);
+ 
+-  // 3. Individual Player Multi-Season History & Recent Game Logs
+-  app.get('/api/nba/player/:espnId', async (req, res) => {
+-    const espnId = req.params.espnId;
+-    if (!/^\d{1,12}$/.test(espnId)) {
+-      res.status(400).json({ error: 'Invalid ESPN player identifier' });
+-      return;
++  const priorResults = await Promise.all(
++    priorOptions.map(async (opt) => {
++      try {
++        const raw = await fetchJsonWithTimeout<EspnAthleteSplitsResponse>(
++          `https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/${espnId}/splits?season=${encodeURIComponent(opt.value!)}`,
++          5500
++        );
++        return { seasonLabel: opt.displayValue ?? String(opt.value), raw };
++      } catch {
++        return null;
++      }
++    })
++  );
++
++  const allSeasons: { seasonLabel: string; raw: EspnAthleteSplitsResponse }[] = [
++    { seasonLabel: currentLabel, raw: currentRaw },
++    ...priorResults.filter(
++      (item): item is { seasonLabel: string; raw: EspnAthleteSplitsResponse } => item !== null
++    ),
++  ];
++
++  let split = parseEspnOpponentSplits(allSeasons, espnId, normOpp);
++
++  // Build ordered list of all career NBA season year values (newest -> oldest) so we include
++  // games played against normOpp even while the player was on a different team in earlier seasons.
++  const careerYearVals: string[] = [];
++  const seenCareerYears = new Set<string>();
++  for (const opt of allCareerSeasonOptions) {
++    if (opt.value && !seenCareerYears.has(opt.value)) {
++      seenCareerYears.add(opt.value);
++      careerYearVals.push(opt.value);
+     }
++  }
++  if (currentYearVal && !seenCareerYears.has(currentYearVal)) {
++    seenCareerYears.add(currentYearVal);
++    careerYearVals.unshift(currentYearVal);
++  }
+ 
+-    const now = Date.now();
+-    const cached = playerDetailCache.get(espnId);
+-    if (cached && now - cached.fetchedAt < PLAYER_DETAIL_TTL_MS) {
+-      res.json(cached.payload);
+-      return;
++  const labelToYearVal = new Map<string, string>();
++  for (const opt of allCareerSeasonOptions) {
++    if (opt.displayValue && opt.value) {
++      labelToYearVal.set(opt.displayValue, opt.value);
+     }
++  }
++  if (currentLabel && currentYearVal) {
++    labelToYearVal.set(currentLabel, currentYearVal);
++  }
+ 
++  const fetchSeasonGameLog = async (yearVal: string): Promise<EspnGameLogResponse | null> => {
++    const url = `https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/${espnId}/gamelog?season=${encodeURIComponent(yearVal)}`;
+     try {
+-      const [statsRaw, gamelogRaw] = await Promise.all([
+-        fetchJsonWithTimeout<EspnAthleteStatsResponse>(
+-          `https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/${espnId}/stats`,
+-          6000
+-        ),
+-        fetchJsonWithTimeout<EspnGameLogResponse>(
+-          `https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/${espnId}/gamelog`,
+-          6000
+-        ).catch(() => ({}) as EspnGameLogResponse),
+-      ]);
+-
+-      const statsParsed = parseEspnAthleteStats(statsRaw);
+-      let logParsed = parseEspnAthleteGameLog(gamelogRaw, undefined, 20);
+-
+-      // If current season has fewer than 20 games played, top up from the previous regular season
+-      if (logParsed.last20.length < 20) {
+-        const latestSeasonYear =
+-          Number(statsParsed.history[statsParsed.history.length - 1]?.season?.slice(0, 4)) + 1 ||
+-          2027;
+-        const prevSeasonParam = latestSeasonYear - 1;
+-        const prevRaw = await fetchJsonWithTimeout<EspnGameLogResponse>(
+-          `https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/${espnId}/gamelog?season=${prevSeasonParam}`,
+-          5000
+-        ).catch(() => undefined);
+-        if (prevRaw) {
+-          logParsed = parseEspnAthleteGameLog(gamelogRaw, prevRaw, 20);
+-        }
+-      }
+-
+-      // Hydrate exact per-game +/- from cached ESPN game boxscore summaries
+-      const hydratedLast20 = await Promise.all(
+-        logParsed.last20.map(async (entry) => {
+-          const eventMatch = entry.gameId.match(/^espn-(\d+)$/);
+-          if (!eventMatch) return entry;
+-          const pmMap = await getEventPlusMinusMap(eventMatch[1]);
+-          if (pmMap && pmMap[espnId] !== undefined) {
+-            return { ...entry, plusMinus: pmMap[espnId] };
+-          }
+-          return entry;
+-        })
+-      );
+-      const hydratedLast10 = hydratedLast20.slice(-10);
+-
+-      const payload = {
+-        source: 'espn' as const,
+-        espnId,
+-        fetchedAt: new Date().toISOString(),
+-        history: statsParsed.history,
+-        careerStats: statsParsed.careerStats,
+-        careerPointsTotal: statsParsed.careerPointsTotal,
+-        last20: hydratedLast20,
+-        last10: hydratedLast10,
+-        seasonHighPts: logParsed.seasonHighPts,
+-      };
+-      playerDetailCache.set(espnId, { fetchedAt: now, payload });
+-      res.json(payload);
++      return await fetchJsonWithTimeout<EspnGameLogResponse>(url, 5500);
+     } catch {
+-      res.status(502).json({ error: 'Unable to load player history from ESPN right now' });
++      return null;
+     }
+-  });
++  };
+ 
+-  // 4. Individual Game Real-Time / Final Box Score
+-  app.get('/api/nba/game/:espnEventId', async (req, res) => {
+-    const espnEventId = req.params.espnEventId;
+-    if (!/^\d{1,14}$/.test(espnEventId)) {
+-      res.status(400).json({ error: 'Invalid ESPN game identifier' });
+-      return;
++  // Pass 1: Fetch game logs for the newest seasons where the 5-season splits already show games vs normOpp
++  const fetchedYears = new Set<string>();
++  const collectedLogs: EspnGameLogResponse[] = [];
++  const initialYearVals: string[] = [];
++  if (split.hasHistory && split.bySeason.length > 0) {
++    const seasonsNewestFirst = [...split.bySeason].reverse();
++    let neededGp = 0;
++    for (const s of seasonsNewestFirst) {
++      const yearVal = labelToYearVal.get(s.season);
++      if (!yearVal || fetchedYears.has(yearVal)) continue;
++      fetchedYears.add(yearVal);
++      initialYearVals.push(yearVal);
++      neededGp += s.gp;
++      if (neededGp >= 6) break;
+     }
++  }
+ 
+-    const now = Date.now();
+-    const cached = gameSummaryCache.get(espnEventId);
+-    if (cached && now - cached.fetchedAt < GAME_BOXSCORE_TTL_MS) {
+-      res.json(cached.payload);
+-      return;
++  if (initialYearVals.length > 0) {
++    const firstBatch = await Promise.all(initialYearVals.map(fetchSeasonGameLog));
++    for (const r of firstBatch) {
++      if (r) collectedLogs.push(r);
+     }
++  }
+ 
+-    try {
+-      const summaryRaw = await fetchJsonWithTimeout<EspnGameSummaryResponse>(
+-        `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=${espnEventId}`,
+-        6000
+-      );
+-      const payload = parseEspnGameSummary(summaryRaw, espnEventId);
+-      eventPlusMinusCache.set(espnEventId, {
+-        fetchedAt: now,
+-        payload: extractPlayerPlusMinusMap(summaryRaw),
+-      });
+-      gameSummaryCache.set(espnEventId, { fetchedAt: now, payload });
+-      res.json(payload);
+-    } catch {
+-      res.status(502).json({ error: 'Unable to load box score from ESPN right now' });
+-    }
+-  });
+-
+-  // 5. Team's Current Live or Next Upcoming Matchup from ESPN Schedule
+-  app.get('/api/nba/team/:teamCode/next-game', async (req, res) => {
+-    const rawCode = req.params.teamCode;
+-    if (!/^[A-Za-z]{2,4}$/.test(rawCode)) {
+-      res.status(400).json({ error: 'Invalid NBA team code' });
+-      return;
+-    }
+-    const normCode = normalizeEspnTeamCode(rawCode);
+-    const now = Date.now();
+-    const cached = teamNextGameCache.get(normCode);
+-    if (cached && now - cached.fetchedAt < TEAM_NEXT_GAME_TTL_MS) {
+-      res.json(cached.payload);
+-      return;
+-    }
++  let recentGames = parseEspnOpponentGameLogs(collectedLogs, normOpp, 6);
+ 
+-    try {
+-      const slug = toEspnScheduleTeamSlug(normCode);
+-      const scheduleRaw = await fetchJsonWithTimeout<EspnTeamScheduleResponse>(
+-        `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams/${slug}/schedule`,
+-        6000
+-      );
+-      const matchup = parseEspnTeamNextMatchup(scheduleRaw, normCode);
+-      const payload = { source: 'espn' as const, matchup };
+-      teamNextGameCache.set(normCode, { fetchedAt: now, payload });
+-      res.json(payload);
+-    } catch {
+-      res.json({ source: 'fallback' as const, matchup: null });
+-    }
+-  });
++  // Pass 2: If fewer than 6 games found (e.g., player played FOR this opponent in recent years,
++  // changed conferences/teams, or missed games), walk any remaining split seasons with meetings
++  // and then older career seasons in batches until 6 games are gathered.
++  if (recentGames.length < 6) {
++    const splitSeasonsWithGames = new Set<string>(
++      split.bySeason
++        .map((s) => labelToYearVal.get(s.season))
++        .filter((v): v is string => Boolean(v))
++    );
++    const splitCheckedYears = new Set<string>([
++      currentYearVal,
++      ...priorOptions.map((o) => o.value!).filter(Boolean),
++    ]);
++    const remainingYearVals = careerYearVals.filter((yr) => {
++      if (fetchedYears.has(yr)) return false;
++      if (splitSeasonsWithGames.has(yr)) return true;
++      if (splitCheckedYears.has(yr)) {
++        const opt = seasonOptions.find((o) => o.value === yr);
++        const label = opt?.displayValue;
++        const splitSucceeded = allSeasons.some((s) => s.seasonLabel === label);
++        return !splitSucceeded;
++      }
++      return true;
++    });
+ 
+-  // 6. Player Multi-Season Historical Splits vs Specific Opponent Team
+-  app.get('/api/nba/player/:espnId/vs/:opponent', async (req, res) => {
+-    const { espnId, opponent } = req.params;
+-    if (!/^\d{1,12}$/.test(espnId) || !/^[A-Za-z]{2,4}$/.test(opponent)) {
+-      res.status(400).json({ error: 'Invalid player or opponent identifier' });
+-      return;
++    const BATCH_SIZE = 4;
++    for (let i = 0; i < remainingYearVals.length && recentGames.length < 6; i += BATCH_SIZE) {
++      const batchYears = remainingYearVals.slice(i, i + BATCH_SIZE);
++      const batchLogs = await Promise.all(batchYears.map(fetchSeasonGameLog));
++      for (const r of batchLogs) {
++        if (r) collectedLogs.push(r);
++      }
++      recentGames = parseEspnOpponentGameLogs(collectedLogs, normOpp, 6);
+     }
++  }
+ 
+-    const normOpp = normalizeEspnTeamCode(opponent);
+-    const cacheKey = `${espnId}:${normOpp}`;
+-    const now = Date.now();
+-    const cached = opponentSplitCache.get(cacheKey);
+-    if (cached && now - cached.fetchedAt < OPPONENT_SPLIT_TTL_MS) {
+-      res.json(cached.payload);
+-      return;
+-    }
++  if (!split.hasHistory && recentGames.length > 0) {
++    split = buildOpponentSplitFromRecentGames(recentGames, espnId, normOpp);
++  } else {
++    split.recentGames = recentGames;
++  }
+ 
+-    try {
+-      const currentRaw = await fetchJsonWithTimeout<EspnAthleteSplitsResponse>(
+-        `https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/${espnId}/splits`,
+-        6000
+-      );
++  return split;
++}
+ 
+-      const seasonFilter = (currentRaw.filters ?? []).find((f) => f.name === 'season');
+-      const currentYearVal = seasonFilter?.value ?? '2027';
+-      const allCareerSeasonOptions = (seasonFilter?.options ?? []).filter((o) => Boolean(o.value));
+-      const seasonOptions = allCareerSeasonOptions.slice(0, 5);
+-      const currentOption = allCareerSeasonOptions.find((o) => o.value === currentYearVal);
+-      const currentLabel = currentOption?.displayValue ?? '2026-27';
+-
+-      const priorOptions = seasonOptions
+-        .filter((o) => o.value && o.value !== currentYearVal)
+-        .slice(0, 4);
+-
+-      const priorResults = await Promise.all(
+-        priorOptions.map(async (opt) => {
+-          try {
+-            const raw = await fetchJsonWithTimeout<EspnAthleteSplitsResponse>(
+-              `https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/${espnId}/splits?season=${encodeURIComponent(opt.value!)}`,
+-              5500
+-            );
+-            return { seasonLabel: opt.displayValue ?? String(opt.value), raw };
+-          } catch {
+-            return null;
+-          }
+-        })
+-      );
++type AsyncHandler = (req: express.Request, res: express.Response) => Promise<void>;
+ 
+-      const allSeasons: { seasonLabel: string; raw: EspnAthleteSplitsResponse }[] = [
+-        { seasonLabel: currentLabel, raw: currentRaw },
+-        ...priorResults.filter(
+-          (item): item is { seasonLabel: string; raw: EspnAthleteSplitsResponse } => item !== null
+-        ),
+-      ];
+-
+-      let split = parseEspnOpponentSplits(allSeasons, espnId, normOpp);
+-
+-      // Build ordered list of all career NBA season year values (newest -> oldest) so we include
+-      // games played against normOpp even while the player was on a different team in earlier seasons.
+-      const careerYearVals: string[] = [];
+-      const seenCareerYears = new Set<string>();
+-      for (const opt of allCareerSeasonOptions) {
+-        if (opt.value && !seenCareerYears.has(opt.value)) {
+-          seenCareerYears.add(opt.value);
+-          careerYearVals.push(opt.value);
+-        }
+-      }
+-      if (currentYearVal && !seenCareerYears.has(currentYearVal)) {
+-        seenCareerYears.add(currentYearVal);
+-        careerYearVals.unshift(currentYearVal);
+-      }
++/** Express 4 ignores rejected promises from async handlers; forward them to the error handler instead. */
++const route =
++  (handler: AsyncHandler): express.RequestHandler =>
++  (req, res, next) => {
++    handler(req, res).catch(next);
++  };
+ 
+-      const labelToYearVal = new Map<string, string>();
+-      for (const opt of allCareerSeasonOptions) {
+-        if (opt.displayValue && opt.value) {
+-          labelToYearVal.set(opt.displayValue, opt.value);
+-        }
+-      }
+-      if (currentLabel && currentYearVal) {
+-        labelToYearVal.set(currentLabel, currentYearVal);
+-      }
++async function startServer() {
++  const app = express();
++  const port = Number(process.env.PORT ?? 3000);
++  const isProd = process.env.NODE_ENV === 'production';
+ 
+-      const fetchSeasonGameLog = async (yearVal: string): Promise<EspnGameLogResponse | null> => {
+-        const url = `https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/${espnId}/gamelog?season=${encodeURIComponent(yearVal)}`;
+-        try {
+-          return await fetchJsonWithTimeout<EspnGameLogResponse>(url, 5500);
+-        } catch {
+-          return null;
+-        }
+-      };
++  app.disable('x-powered-by');
++  // req.ip (used for rate limiting) is only the real client when this matches the deployment. See parseTrustProxy.
++  app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY, isProd));
++
++  // Per-client limits. The "heavy" routes fan out to many upstream ESPN requests each.
++  const apiLimiter = createRateLimiter({
++    windowMs: 60_000,
++    max: envInt(process.env.RATE_LIMIT_PER_MIN, 120),
++  });
++  const heavyLimiter = createRateLimiter({
++    windowMs: 60_000,
++    max: envInt(process.env.RATE_LIMIT_HEAVY_PER_MIN, 30),
++  });
++  app.use('/api', apiLimiter);
+ 
+-      // Pass 1: Fetch game logs for the newest seasons where the 5-season splits already show games vs normOpp
+-      const fetchedYears = new Set<string>();
+-      const collectedLogs: EspnGameLogResponse[] = [];
+-      const initialYearVals: string[] = [];
+-      if (split.hasHistory && split.bySeason.length > 0) {
+-        const seasonsNewestFirst = [...split.bySeason].reverse();
+-        let neededGp = 0;
+-        for (const s of seasonsNewestFirst) {
+-          const yearVal = labelToYearVal.get(s.season);
+-          if (!yearVal || fetchedYears.has(yearVal)) continue;
+-          fetchedYears.add(yearVal);
+-          initialYearVals.push(yearVal);
+-          neededGp += s.gp;
+-          if (neededGp >= 6) break;
+-        }
++  // 1. Live NBA Scoreboard. The default day is computed in US Eastern time here, not by the browser.
++  app.get(
++    '/api/nba/scoreboard',
++    route(async (req, res) => {
++      const requestedDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
++      if (requestedDate && !isValidEspnDateParam(requestedDate)) {
++        res.status(400).json({ error: 'Invalid date; expected a real calendar date as YYYYMMDD' });
++        return;
+       }
++      const dateParam = requestedDate || formatNbaEasternDateParam(new Date());
+ 
+-      if (initialYearVals.length > 0) {
+-        const firstBatch = await Promise.all(initialYearVals.map(fetchSeasonGameLog));
+-        for (const r of firstBatch) {
+-          if (r) collectedLogs.push(r);
+-        }
++      try {
++        const payload = await scoreboardLoader.load(dateParam, async () => {
++          const todayData = await fetchJsonWithTimeout<{ events?: EspnScoreboardEvent[] }>(
++            `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${dateParam}`,
++            5000
++          );
++          const validEvents = filterScoreboardEventsForDate(todayData.events ?? [], dateParam);
++          const games = parseEspnScoreboardEvents(validEvents);
++          return {
++            source: 'espn' as const,
++            date: dateParam,
++            fetchedAt: new Date().toISOString(),
++            games,
++          };
++        });
++        res.json(payload);
++      } catch {
++        res.json({
++          source: 'fallback',
++          date: dateParam,
++          fetchedAt: new Date().toISOString(),
++          games: [],
++        });
+       }
++    })
++  );
+ 
+-      let recentGames = parseEspnOpponentGameLogs(collectedLogs, normOpp, 6);
+-
+-      // Pass 2: If fewer than 6 games found (e.g., player played FOR this opponent in recent years,
+-      // changed conferences/teams, or missed games), walk any remaining split seasons with meetings
+-      // and then older career seasons in batches until 6 games are gathered.
+-      if (recentGames.length < 6) {
+-        const splitSeasonsWithGames = new Set<string>(
+-          split.bySeason
+-            .map((s) => labelToYearVal.get(s.season))
+-            .filter((v): v is string => Boolean(v))
+-        );
+-        const splitCheckedYears = new Set<string>([
+-          currentYearVal,
+-          ...priorOptions.map((o) => o.value!).filter(Boolean),
+-        ]);
+-        const remainingYearVals = careerYearVals.filter((yr) => {
+-          if (fetchedYears.has(yr)) return false;
+-          if (splitSeasonsWithGames.has(yr)) return true;
+-          if (splitCheckedYears.has(yr)) {
+-            const opt = seasonOptions.find((o) => o.value === yr);
+-            const label = opt?.displayValue;
+-            const splitSucceeded = allSeasons.some((s) => s.seasonLabel === label);
+-            return !splitSucceeded;
++  // 2. All Active NBA Players (~490+ players) with live current-season ESPN stats
++  app.get(
++    '/api/nba/players',
++    route(async (_req, res) => {
++      try {
++        const payload = await playersLoader.load('all', async () => {
++          const raw = await fetchJsonWithTimeout<EspnByAthleteResponse>(
++            'https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/statistics/byathlete?region=us&lang=en&contentorigin=espn&isqualified=false&page=1&limit=500&sort=offensive.avgPoints:desc',
++            8000
++          );
++          const parsed = parseEspnByAthleteResponse(raw, curatedById);
++          if (parsed.players.length === 0) {
++            throw new Error('Empty ESPN athlete response');
+           }
+-          return true;
++          return {
++            source: 'espn' as const,
++            season: parsed.season,
++            totalCount: parsed.players.length,
++            fetchedAt: new Date().toISOString(),
++            players: parsed.players,
++          };
+         });
++        res.json(payload);
++      } catch {
++        res.json({
++          source: 'fallback' as const,
++          // The bundled players are a snapshot, so say which season the snapshot is from
++          season: FALLBACK_SEASON_LABEL,
++          totalCount: NBA_PLAYERS.length,
++          fetchedAt: new Date().toISOString(),
++          players: NBA_PLAYERS,
++        });
++      }
++    })
++  );
+ 
+-        const BATCH_SIZE = 4;
+-        for (let i = 0; i < remainingYearVals.length && recentGames.length < 6; i += BATCH_SIZE) {
+-          const batchYears = remainingYearVals.slice(i, i + BATCH_SIZE);
+-          const batchLogs = await Promise.all(batchYears.map(fetchSeasonGameLog));
+-          for (const r of batchLogs) {
+-            if (r) collectedLogs.push(r);
+-          }
+-          recentGames = parseEspnOpponentGameLogs(collectedLogs, normOpp, 6);
+-        }
++  // 3. Individual Player Multi-Season History & Recent Game Logs
++  app.get(
++    '/api/nba/player/:espnId',
++    heavyLimiter,
++    route(async (req, res) => {
++      const espnId = req.params.espnId;
++      if (!/^\d{1,12}$/.test(espnId)) {
++        res.status(400).json({ error: 'Invalid ESPN player identifier' });
++        return;
++      }
++      try {
++        res.json(await playerDetailLoader.load(espnId, () => loadPlayerDetail(espnId)));
++      } catch {
++        res.status(502).json({ error: 'Unable to load player history from ESPN right now' });
++      }
++    })
++  );
++
++  // 4. Individual Game Real-Time / Final Box Score
++  app.get(
++    '/api/nba/game/:espnEventId',
++    route(async (req, res) => {
++      const espnEventId = req.params.espnEventId;
++      if (!/^\d{1,14}$/.test(espnEventId)) {
++        res.status(400).json({ error: 'Invalid ESPN game identifier' });
++        return;
++      }
++      try {
++        const entry = await gameSummaryLoader.load(espnEventId, async () => {
++          const summaryRaw = await fetchJsonWithTimeout<EspnGameSummaryResponse>(
++            `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=${espnEventId}`,
++            6000
++          );
++          const final = isEspnSummaryFinal(summaryRaw);
++          // Share the +/- with player-detail hydration, with a lifetime that matches the game state
++          eventPlusMinusLoader.set(espnEventId, { map: extractPlayerPlusMinusMap(summaryRaw), final });
++          return { payload: parseEspnGameSummary(summaryRaw, espnEventId), final };
++        });
++        res.json(entry.payload);
++      } catch {
++        res.status(502).json({ error: 'Unable to load box score from ESPN right now' });
+       }
++    })
++  );
+ 
+-      if (!split.hasHistory && recentGames.length > 0) {
+-        split = buildOpponentSplitFromRecentGames(recentGames, espnId, normOpp);
+-      } else {
+-        split.recentGames = recentGames;
++  // 5. Team's Current Live or Next Upcoming Matchup from ESPN Schedule
++  app.get(
++    '/api/nba/team/:teamCode/next-game',
++    route(async (req, res) => {
++      const rawCode = req.params.teamCode;
++      if (!/^[A-Za-z]{2,4}$/.test(rawCode)) {
++        res.status(400).json({ error: 'Invalid NBA team code' });
++        return;
++      }
++      const normCode = normalizeEspnTeamCode(rawCode);
++      try {
++        const payload = await teamNextGameLoader.load(normCode, async () => {
++          const slug = toEspnScheduleTeamSlug(normCode);
++          const scheduleRaw = await fetchJsonWithTimeout<EspnTeamScheduleResponse>(
++            `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams/${slug}/schedule`,
++            6000
++          );
++          return { source: 'espn' as const, matchup: parseEspnTeamNextMatchup(scheduleRaw, normCode) };
++        });
++        res.json(payload);
++      } catch {
++        res.json({ source: 'fallback' as const, matchup: null });
+       }
++    })
++  );
+ 
+-      opponentSplitCache.set(cacheKey, { fetchedAt: now, payload: split });
+-      res.json(split);
+-    } catch {
+-      res.status(502).json({ error: 'Unable to load opponent splits from ESPN right now' });
+-    }
++  // 6. Player Multi-Season Historical Splits vs Specific Opponent Team
++  app.get(
++    '/api/nba/player/:espnId/vs/:opponent',
++    heavyLimiter,
++    route(async (req, res) => {
++      const { espnId, opponent } = req.params;
++      if (!/^\d{1,12}$/.test(espnId) || !/^[A-Za-z]{2,4}$/.test(opponent)) {
++        res.status(400).json({ error: 'Invalid player or opponent identifier' });
++        return;
++      }
++      const normOpp = normalizeEspnTeamCode(opponent);
++      try {
++        res.json(await opponentSplitLoader.load(`${espnId}:${normOpp}`, () => loadOpponentSplit(espnId, normOpp)));
++      } catch {
++        res.status(502).json({ error: 'Unable to load opponent splits from ESPN right now' });
++      }
++    })
++  );
++
++  // Anything else under /api is a real 404. Without this it would fall through to the SPA shell below
++  // and a mistyped endpoint would come back as "200 OK" with HTML.
++  app.use('/api', (_req, res) => {
++    res.status(404).json({ error: 'Not found' });
+   });
+ 
+   const httpServer = http.createServer(app);
+ 
+   if (isProd) {
+     const distDir = path.resolve(__dirname, 'dist');
++    const indexHtml = path.join(distDir, 'index.html');
++    if (!fs.existsSync(indexHtml)) {
++      console.error(`Production build not found at ${distDir}. Run "npm run build" before "npm start".`);
++      process.exit(1);
++    }
+     app.use(express.static(distDir));
+-    app.get('*', (_req, res) => {
+-      res.sendFile(path.join(distDir, 'index.html'));
++    app.get('*', (req, res) => {
++      // A missing file (/old-bundle.js, /favicon.png) is a 404, not a client-side route. Serving the
++      // HTML shell for it breaks caches and makes service workers store the wrong thing.
++      if (path.extname(req.path)) {
++        res.status(404).type('text/plain').send('Not found');
++        return;
++      }
++      res.sendFile(indexHtml);
+     });
+   } else {
+     const hmrDisabled = process.env.DISABLE_HMR === 'true';
+@@ -536,6 +608,17 @@
+     });
+   }
+ 
++  // Last resort for errors that escape a route: keep API clients on JSON and never leak internals
++  app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
++    console.error('Unhandled server error:', err);
++    if (res.headersSent) return next(err);
++    if (req.path.startsWith('/api')) {
++      res.status(500).json({ error: 'Internal server error' });
++      return;
++    }
++    res.status(500).type('text/plain').send('Internal server error');
++  });
++
+   httpServer.listen(port, '0.0.0.0', () => {
+     console.log(`Courtline server listening on http://localhost:${port}`);
+   });
+diff -ruN a/src/App.tsx b/src/App.tsx
+--- a/src/App.tsx	2026-12-19 19:20:56.000000000 -0500
++++ b/src/App.tsx	2026-12-19 19:25:31.000000000 -0500
+@@ -2,7 +2,7 @@
+ import { FirebaseError } from 'firebase/app';
+ import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+ import { Activity, Bell, GitCompare, Moon, Sun, Users, X } from 'lucide-react';
+-import { INITIAL_ALERTS, INITIAL_LIVE_GAMES, NBA_PLAYERS } from './data/nbaPlayers';
++import { FALLBACK_SEASON_LABEL, INITIAL_ALERTS, INITIAL_LIVE_GAMES, NBA_PLAYERS } from './data/nbaPlayers';
+ import { auth, googleProvider } from './firebase/firebase';
+ import {
+   deleteCloudComparison,
+@@ -108,7 +108,7 @@
+ 
+   const [games, setGames] = useState<LiveGame[]>(INITIAL_LIVE_GAMES);
+   const [players, setPlayers] = useState<NBAPlayer[]>(NBA_PLAYERS);
+-  const [seasonLabel, setSeasonLabel] = useState<string>('2026-27');
++  const [seasonLabel, setSeasonLabel] = useState<string>(FALLBACK_SEASON_LABEL);
+   const [rosterSource, setRosterSource] = useState<'espn' | 'cached'>('cached');
+   const [isLoadingRoster, setIsLoadingRoster] = useState(false);
+   const [loadingDetailIds, setLoadingDetailIds] = useState<Record<string, boolean>>({});
+@@ -386,6 +386,8 @@
+         }
+         clearDataError('roster');
+       } else {
++        // The server answered with its bundled snapshot; label it with the snapshot's own season
++        if (data.season) setSeasonLabel(data.season);
+         reportDataError('roster', 'Live player stats are unavailable right now. Showing cached stats.');
+       }
+     } catch {
+@@ -463,11 +465,9 @@
+   const fetchLiveScoreboard = useCallback(async () => {
+     setIsSyncingEspn(true);
+     try {
+-      const now = new Date();
+-      const localDateParam = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(
+-        now.getDate()
+-      ).padStart(2, '0')}`;
+-      const res = await fetch(`/api/nba/scoreboard?date=${localDateParam}`);
++      // No date parameter: the server picks today's slate in US Eastern time, which is how the NBA
++      // schedules games. A browser's local date is wrong for anyone outside that time zone.
++      const res = await fetch('/api/nba/scoreboard');
+       if (!res.ok) throw new Error('Scoreboard fetch failed');
+       const data = (await res.json()) as { source?: string; games?: LiveGame[] };
+       if (data.source === 'espn' && Array.isArray(data.games)) {
+diff -ruN a/src/data/nbaPlayers.ts b/src/data/nbaPlayers.ts
+--- a/src/data/nbaPlayers.ts	2026-12-19 19:20:56.000000000 -0500
++++ b/src/data/nbaPlayers.ts	2026-12-19 19:25:31.000000000 -0500
+@@ -28,6 +28,9 @@
+ }
+ 
+ const SEASONS = ['2021-22', '2022-23', '2023-24', '2024-25', '2025-26'] as const;
++
++/** Season the bundled player snapshot describes. Shown whenever live ESPN data is unavailable. */
++export const FALLBACK_SEASON_LABEL: string = SEASONS[SEASONS.length - 1];
+ const OPPONENTS = ['BOS', 'DEN', 'OKC', 'LAL', 'MIL', 'NYK', 'DAL', 'MIN', 'CLE', 'GSW', 'PHX', 'MIA', 'PHI', 'SAC', 'ORL', 'IND', 'HOU', 'MEM', 'SAS', 'LAC'];
+ const GAME_SCHEDULE: { label: string; iso: string; isBackToBack: boolean; daysRest: number | null }[] = [
+   { label: 'Oct 24', iso: '2026-10-25T00:00:00Z', isBackToBack: false, daysRest: null },
+diff -ruN a/src/utils/espnParsers.ts b/src/utils/espnParsers.ts
+--- a/src/utils/espnParsers.ts	2026-12-19 19:20:56.000000000 -0500
++++ b/src/utils/espnParsers.ts	2026-12-19 19:25:31.000000000 -0500
+@@ -12,6 +12,7 @@
+   Position,
+   SeasonStatLine,
+ } from '../types/nba';
++import { getNbaSeason } from './nbaSeason';
+ 
+ const ESPN_TEAM_MAP: Record<string, string> = {
+   GS: 'GSW',
+@@ -193,8 +194,9 @@
+   raw: EspnByAthleteResponse,
+   curatedById?: Map<string, NBAPlayer>
+ ): { season: string; players: NBAPlayer[] } {
+-  const season = raw.currentSeason?.displayName ?? '2026-27';
+-  const currentYear = raw.currentSeason?.year ?? 2027;
++  const fallbackSeason = getNbaSeason();
++  const season = raw.currentSeason?.displayName ?? fallbackSeason.label;
++  const currentYear = raw.currentSeason?.year ?? fallbackSeason.endYear;
+ 
+   const catIndexMaps = new Map<string, Map<string, number>>();
+   for (const cat of raw.categories ?? []) {
+@@ -825,6 +827,18 @@
+     }[];
+   };
+   plays?: { text?: string }[];
++  header?: {
++    competitions?: { status?: { type?: { state?: string; completed?: boolean } } }[];
++  };
++}
++
++/**
++ * True only when ESPN explicitly says the game is over. If the status is missing we answer false,
++ * which just means a shorter cache lifetime rather than serving a stale live box score for hours.
++ */
++export function isEspnSummaryFinal(raw: EspnGameSummaryResponse): boolean {
++  const type = raw.header?.competitions?.[0]?.status?.type;
++  return type?.completed === true || type?.state === 'post';
+ }
+ 
+ export function parseEspnGameSummary(
+diff -ruN a/src/utils/espnSummaryStatus.test.ts b/src/utils/espnSummaryStatus.test.ts
+--- a/src/utils/espnSummaryStatus.test.ts	1969-12-31 19:00:00.000000000 -0500
++++ b/src/utils/espnSummaryStatus.test.ts	2026-12-19 19:25:44.000000000 -0500
+@@ -0,0 +1,23 @@
++import assert from 'node:assert/strict';
++import { describe, it } from 'node:test';
++import { isEspnSummaryFinal, type EspnGameSummaryResponse } from './espnParsers';
++
++const withStatus = (type: { state?: string; completed?: boolean } | undefined): EspnGameSummaryResponse => ({
++  header: { competitions: [{ status: { type } }] },
++});
++
++describe('isEspnSummaryFinal', () => {
++  it('is true only when ESPN says the game is over', () => {
++    assert.equal(isEspnSummaryFinal(withStatus({ state: 'post', completed: true })), true);
++    assert.equal(isEspnSummaryFinal(withStatus({ state: 'post' })), true);
++    assert.equal(isEspnSummaryFinal(withStatus({ completed: true })), true);
++  });
++
++  it('is false for live, scheduled and unknown games, so they get the short cache lifetime', () => {
++    assert.equal(isEspnSummaryFinal(withStatus({ state: 'in', completed: false })), false);
++    assert.equal(isEspnSummaryFinal(withStatus({ state: 'pre' })), false);
++    assert.equal(isEspnSummaryFinal(withStatus(undefined)), false);
++    assert.equal(isEspnSummaryFinal({}), false);
++    assert.equal(isEspnSummaryFinal({ header: { competitions: [] } }), false);
++  });
++});
+diff -ruN a/src/utils/nbaSeason.test.ts b/src/utils/nbaSeason.test.ts
+--- a/src/utils/nbaSeason.test.ts	1969-12-31 19:00:00.000000000 -0500
++++ b/src/utils/nbaSeason.test.ts	2026-12-19 19:24:28.000000000 -0500
+@@ -0,0 +1,37 @@
++import assert from 'node:assert/strict';
++import { describe, it } from 'node:test';
++import { getNbaSeason, isValidEspnDateParam } from './nbaSeason';
++
++describe('getNbaSeason', () => {
++  it('uses the season that started this October once October arrives', () => {
++    assert.deepEqual(getNbaSeason(new Date('2026-12-19T15:00:00Z')), { endYear: 2027, label: '2026-27' });
++    assert.deepEqual(getNbaSeason(new Date('2027-10-20T15:00:00Z')), { endYear: 2028, label: '2027-28' });
++  });
++
++  it('keeps the season that just ended during the summer offseason', () => {
++    assert.deepEqual(getNbaSeason(new Date('2027-06-15T12:00:00Z')), { endYear: 2027, label: '2026-27' });
++    assert.deepEqual(getNbaSeason(new Date('2027-09-15T12:00:00Z')), { endYear: 2027, label: '2026-27' });
++  });
++
++  it('judges the rollover in Eastern time, not UTC', () => {
++    // 02:00 UTC on Oct 1 is still 10pm on Sep 30 in New York
++    assert.equal(getNbaSeason(new Date('2027-10-01T02:00:00Z')).label, '2026-27');
++    assert.equal(getNbaSeason(new Date('2027-10-01T05:00:00Z')).label, '2027-28');
++  });
++
++  it('pads the short year across a century boundary', () => {
++    assert.equal(getNbaSeason(new Date('2099-12-01T12:00:00Z')).label, '2099-00');
++  });
++});
++
++describe('isValidEspnDateParam', () => {
++  it('accepts real calendar dates', () => {
++    for (const ok of ['20261219', '20240229', '19990101']) assert.equal(isValidEspnDateParam(ok), true, ok);
++  });
++
++  it('rejects malformed or impossible dates', () => {
++    for (const bad of ['2026121', '202612190', 'abcdefgh', '20260230', '20261301', '20260001', '20230229', '99999999', '00000101', '']) {
++      assert.equal(isValidEspnDateParam(bad), false, bad);
++    }
++  });
++});
+diff -ruN a/src/utils/nbaSeason.ts b/src/utils/nbaSeason.ts
+--- a/src/utils/nbaSeason.ts	1969-12-31 19:00:00.000000000 -0500
++++ b/src/utils/nbaSeason.ts	2026-12-19 19:24:02.000000000 -0500
+@@ -0,0 +1,34 @@
++export interface NbaSeason {
++  /** Calendar year the season ends in, which is also ESPN's `season` query value (2027 = 2026-27). */
++  endYear: number;
++  /** Display label such as "2026-27". */
++  label: string;
++}
++
++// The league year turns over in October. Through the summer offseason the season that just ended
++// stays "current", because that is the stat line people still want to look at.
++const SEASON_START_MONTH = 10;
++
++/** The NBA season `now` belongs to, judged in US Eastern time like the rest of the schedule. */
++export function getNbaSeason(now: Date = new Date()): NbaSeason {
++  const parts = new Intl.DateTimeFormat('en-US', {
++    timeZone: 'America/New_York',
++    year: 'numeric',
++    month: 'numeric',
++  }).formatToParts(now);
++  const year = Number(parts.find((p) => p.type === 'year')?.value ?? now.getUTCFullYear());
++  const month = Number(parts.find((p) => p.type === 'month')?.value ?? now.getUTCMonth() + 1);
++  const endYear = month >= SEASON_START_MONTH ? year + 1 : year;
++  return { endYear, label: `${endYear - 1}-${String(endYear).slice(-2)}` };
++}
++
++/** True for a real calendar date written as YYYYMMDD (the format ESPN's `dates=` expects). */
++export function isValidEspnDateParam(value: string): boolean {
++  if (!/^\d{8}$/.test(value)) return false;
++  const year = Number(value.slice(0, 4));
++  const month = Number(value.slice(4, 6));
++  const day = Number(value.slice(6, 8));
++  if (year < 1946 || year > 2100) return false;
++  const d = new Date(Date.UTC(year, month - 1, day));
++  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
++}

@@ -12,6 +12,7 @@ import type {
   Position,
   SeasonStatLine,
 } from '../types/nba';
+import { getNbaSeason } from './nbaSeason';
 
 const ESPN_TEAM_MAP: Record<string, string> = {
   GS: 'GSW',
@@ -193,8 +194,9 @@ export function parseEspnByAthleteResponse(
   raw: EspnByAthleteResponse,
   curatedById?: Map<string, NBAPlayer>
 ): { season: string; players: NBAPlayer[] } {
-  const season = raw.currentSeason?.displayName ?? '2026-27';
-  const currentYear = raw.currentSeason?.year ?? 2027;
+  const fallbackSeason = getNbaSeason();
+  const season = raw.currentSeason?.displayName ?? fallbackSeason.label;
+  const currentYear = raw.currentSeason?.year ?? fallbackSeason.endYear;
 
   const catIndexMaps = new Map<string, Map<string, number>>();
   for (const cat of raw.categories ?? []) {
@@ -825,6 +827,18 @@ export interface EspnGameSummaryResponse {
     }[];
   };
   plays?: { text?: string }[];
+  header?: {
+    competitions?: { status?: { type?: { state?: string; completed?: boolean } } }[];
+  };
+}
+
+/**
+ * True only when ESPN explicitly says the game is over. If the status is missing we answer false,
+ * which just means a shorter cache lifetime rather than serving a stale live box score for hours.
+ */
+export function isEspnSummaryFinal(raw: EspnGameSummaryResponse): boolean {
+  const type = raw.header?.competitions?.[0]?.status?.type;
+  return type?.completed === true || type?.state === 'post';
 }
 
 export function parseEspnGameSummary(

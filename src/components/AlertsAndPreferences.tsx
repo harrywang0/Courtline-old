@@ -9,6 +9,7 @@ import type {
   StatScope,
   UserPreferencesState,
 } from '../types/nba';
+import { formatAlertTime } from '../utils/liveAlerts';
 import type { PushPermissionState } from '../utils/notifications';
 import { PlayerAvatar } from './PlayerAvatar';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -60,7 +61,7 @@ const ALERT_RULES: {
   {
     key: 'notifyCareerMilestones',
     title: 'Career Milestones',
-    description: 'Notify on career-high scoring nights and all-time leaderboard climbs.',
+    description: 'Notify when a player on your watchlist passes a career scoring milestone (10,000 points, then every 5,000).',
   },
   {
     key: 'notifyWatchlistOnly',
@@ -255,8 +256,13 @@ export const AlertsAndPreferences: React.FC<AlertsAndPreferencesProps> = ({
                           ·
                         </span>
                         <span className="font-mono text-slate-500 dark:text-slate-400">
-                          {alert.createdAt}
+                          {formatAlertTime(alert.createdAt)}
                         </span>
+                        {alert.demo && (
+                          <span className="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                            Demo
+                          </span>
+                        )}
                       </div>
                       <p className="text-sm font-semibold text-slate-900 dark:text-white">
                         {alert.title}

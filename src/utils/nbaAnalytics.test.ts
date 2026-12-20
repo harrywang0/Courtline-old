@@ -678,3 +678,41 @@ test('getRecentGamesMetricAverage computes L6 historical baseline across pts, re
 });
 
 
+
+test('advanceLiveSimulationTick advances a live game even when a non-live game comes first in the list', () => {
+  const live = INITIAL_LIVE_GAMES.find((g) => g.status === 'live')!;
+  const scheduled = { ...INITIAL_LIVE_GAMES[0], id: 'sched-first', status: 'scheduled' as const };
+  const games = [scheduled, { ...live }];
+  const result = advanceLiveSimulationTick(games, [], 0);
+  assert.equal(result.games[0].awayScore, scheduled.awayScore, 'the scheduled game must not move');
+  assert.ok(
+    result.games[1].awayScore + result.games[1].homeScore > live.awayScore + live.homeScore,
+    'the live game must advance'
+  );
+});
+
+test('advanceLiveSimulationTick takes turns between live games and tolerates having none', () => {
+  const liveGames = INITIAL_LIVE_GAMES.filter((g) => g.status === 'live');
+  assert.ok(liveGames.length >= 2, 'fixture needs two live games');
+  const moved = (tick: number) =>
+    advanceLiveSimulationTick(liveGames, [], tick).games.filter(
+      (g, i) => g.awayScore + g.homeScore !== liveGames[i].awayScore + liveGames[i].homeScore
+    ).map((g) => g.id);
+  assert.deepEqual(moved(0), [liveGames[0].id]);
+  assert.deepEqual(moved(1), [liveGames[1].id]);
+  assert.deepEqual(moved(liveGames.length), [liveGames[0].id]);
+
+  const none = advanceLiveSimulationTick([], [], 3);
+  assert.deepEqual(none.games, []);
+  assert.deepEqual(none.newAlerts, []);
+});
+
+test('detectBoxScoreMilestones stamps alerts with a real timestamp, not a fixed label', () => {
+  const box = {
+    gameId: 'g', opponent: 'DAL', quarter: 'Q4', clock: '4:00', min: 33, pts: 39, reb: 3, ast: 3, stl: 0, blk: 0,
+    tov: 1, fgm: 14, fga: 20, tpm: 2, tpa: 5, plusMinus: 3, isPlaying: true,
+  };
+  const when = new Date('2026-12-19T19:41:00Z');
+  const alerts = detectBoxScoreMilestones(box, { ...box, pts: 41 }, { id: 'p', name: 'P', team: 'MIL' }, when);
+  assert.equal(alerts[0].createdAt, '2026-12-19T19:41:00.000Z');
+});

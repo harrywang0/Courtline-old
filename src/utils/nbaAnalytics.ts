@@ -1036,10 +1036,11 @@ export function isTripleDouble(box: Pick<LivePlayerBox, 'pts' | 'reb' | 'ast' | 
 export function detectBoxScoreMilestones(
   prevBox: LivePlayerBox,
   nextBox: LivePlayerBox,
-  player: Pick<NBAPlayer, 'id' | 'name' | 'team'>
+  player: Pick<NBAPlayer, 'id' | 'name' | 'team'>,
+  now: Date = new Date()
 ): MilestoneAlert[] {
   const alerts: MilestoneAlert[] = [];
-  const nowLabel = 'Just now';
+  const nowLabel = now.toISOString();
 
   if (!isTripleDouble(prevBox) && isTripleDouble(nextBox)) {
     alerts.push({
@@ -1105,17 +1106,20 @@ export function advanceLiveSimulationTick(
   tickIndex: number
 ): { games: LiveGame[]; players: NBAPlayer[]; newAlerts: MilestoneAlert[] } {
   const newAlerts: MilestoneAlert[] = [];
-  const nextGames = games.map((game, idx) => {
-    if (game.status !== 'live') return game;
-    const isTarget = idx === tickIndex % games.filter((g) => g.status === 'live').length;
-    if (!isTarget) return game;
+  // One live game advances per tick, taking turns. Pick it by id from the list of live games: comparing a
+  // position in the full list against a position among live games only picks the wrong game whenever a
+  // non-live game comes first.
+  const liveGameIds = games.filter((g) => g.status === 'live').map((g) => g.id);
+  const targetGameId = liveGameIds.length > 0 ? liveGameIds[tickIndex % liveGameIds.length] : null;
+  const nextGames = games.map((game) => {
+    if (game.status !== 'live' || game.id !== targetGameId) return game;
 
     const scoringAway = tickIndex % 2 === 0;
     const ptsAdded = tickIndex % 3 === 0 ? 3 : 2;
     const awayScore = scoringAway ? game.awayScore + ptsAdded : game.awayScore;
     const homeScore = !scoringAway ? game.homeScore + ptsAdded : game.homeScore;
     const margin = Math.abs(homeScore - awayScore);
-    const isCloseGame = (game.quarter === 'Q4' || game.quarter === 'OT') && margin <= 5;
+    const isCloseGame = (game.quarter === 'Q4' || game.isOvertime) && margin <= 5;
 
     // Decrement clock cleanly
     const [minsRaw, secsRaw] = game.clock.split(':').map(Number);

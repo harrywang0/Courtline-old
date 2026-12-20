@@ -16,6 +16,10 @@ interface LiveGameCenterProps {
   isLiveRunning: boolean;
   isSyncingEspn: boolean;
   espnSourceActive: boolean;
+  /** Live scores could not be loaded, so the games shown are bundled samples rather than real results. */
+  isSampleData: boolean;
+  demoMode: boolean;
+  onToggleDemo: () => void;
   favoritePlayerIds: string[];
   expandedGameId: string | null;
   boxTeamTab: 'all' | 'away' | 'home';
@@ -40,6 +44,9 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
   isLiveRunning,
   isSyncingEspn,
   espnSourceActive,
+  isSampleData,
+  demoMode,
+  onToggleDemo,
   favoritePlayerIds,
   expandedGameId,
   boxTeamTab,
@@ -158,7 +165,9 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
             <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-300">
               <span>{seasonLabel} Regular Season</span>
               <span aria-hidden="true">·</span>
-              <span>{espnSourceActive ? 'Live ESPN NBA Feed' : 'Cached Game Feed'}</span>
+              <span>
+                {espnSourceActive ? 'Live ESPN NBA Feed' : isSampleData ? 'Sample Games (feed unavailable)' : 'Connecting to ESPN...'}
+              </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums text-[#F97316]">
                 {liveGamesCount > 0
@@ -210,6 +219,27 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
             </button>
           </div>
         </div>
+
+        {isSampleData && (
+          <div
+            role="status"
+            data-testid="sample-data-notice"
+            className="relative z-10 border-t border-amber-400/30 bg-amber-500/15 px-4 py-2.5 sm:px-6 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-100"
+          >
+            <p className="min-w-0">
+              {demoMode
+                ? 'Demo running: the scores and alerts below are simulated, not real games.'
+                : "Live scores aren't available right now, so these are sample games, not real results. Real alerts resume on their own once scores load."}
+            </p>
+            <button
+              type="button"
+              onClick={onToggleDemo}
+              className="inline-flex items-center justify-center min-h-[36px] px-3 py-1 text-xs font-semibold rounded-lg border border-amber-300/50 text-amber-50 hover:bg-amber-400/20 transition-colors whitespace-nowrap shrink-0"
+            >
+              {demoMode ? 'Stop demo' : 'Run demo'}
+            </button>
+          </div>
+        )}
 
         {/* Compact Full-Width 4-Column Live KPI Strip */}
         <div
