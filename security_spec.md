@@ -8,7 +8,8 @@
 4. **Verified Identity**: All write operations require `request.auth.token.email_verified == true`.
 5. **Strict Schema & Bounds**: Every string field has explicit min/max length bounds and regex guards on IDs (`^[a-zA-Z0-9_\-]+$`). Bounded arrays enforce `.size() <= 30` with **every** element validated as a 1-64 char string (`favoritePlayerIds`, unrolled because rules have no loops) and `2 <= .size() <= 4` (`playerIds`).
 6. **Temporal & Immutability Integrity**: `createdAt` must equal `request.time` on creation and never change on update. `updatedAt` must equal `request.time` on creation and update. `uid`, `id`, and `ownerId` are immutable.
-7. **Action-Based Partial Updates**: Every `allow update` validates the full incoming entity via `isValid[Entity](incoming())` and restricts changed keys via `incoming().diff(existing()).affectedKeys().hasOnly(...)`.
+7. **Restricted Partial Updates**: Every `allow update` validates the full incoming entity via `isValid[Entity](incoming())` and restricts changed keys with a single `incoming().diff(existing()).affectedKeys().hasOnly([...editable fields])`. Checks are kept cheap because rules stop at 1,000 evaluated expressions (a full 30-player watchlist used to exceed it).
+8. **Verified by the emulator**: `npm run test:rules` runs every payload below against the real rules in the Firestore emulator (needs Java 25+).
 
 ## 2. The "Dirty Dozen" Adversarial Payloads (Must Return PERMISSION_DENIED)
 

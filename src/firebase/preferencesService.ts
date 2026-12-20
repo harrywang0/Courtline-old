@@ -107,6 +107,49 @@ export function markComparisonsDirty(uid: string): void {
   writeFlag(comparisonsDirtyKey(uid), true);
 }
 
+export function isComparisonsDirty(uid: string): boolean {
+  return readFlag(comparisonsDirtyKey(uid));
+}
+
+/** Forget a failed write. Used on sign-out once local data is wiped, so an empty local list can never
+ * "win" on the next sign-in and delete the account's cloud comparisons. */
+export function clearComparisonsDirty(uid: string): void {
+  writeFlag(comparisonsDirtyKey(uid), false);
+}
+
+// The account the local copy of preferences and comparisons belongs to. Local data is shared by everyone
+// using this browser, so without this the next person to sign in would get (and upload) the last one's data.
+const LOCAL_OWNER_KEY = 'courtline_local_owner_v1';
+
+export function getLocalDataOwner(): string | null {
+  try {
+    return localStorage.getItem(LOCAL_OWNER_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setLocalDataOwner(uid: string | null): void {
+  try {
+    if (uid) localStorage.setItem(LOCAL_OWNER_KEY, uid);
+    else localStorage.removeItem(LOCAL_OWNER_KEY);
+  } catch {
+    // Ignore storage errors in private browsing
+  }
+}
+
+/** Remove this browser's local preferences and comparisons (on sign-out). */
+export function clearLocalUserData(): void {
+  try {
+    localStorage.removeItem(LOCAL_PREFS_KEY);
+    localStorage.removeItem(LOCAL_COMPARISONS_KEY);
+    // Left behind by versions that had an Alerts tab
+    localStorage.removeItem('courtline_alerts_v1');
+  } catch {
+    // Ignore storage errors in private browsing
+  }
+}
+
 export function loadLocalPreferences(): UserPreferencesState {
   try {
     const raw = localStorage.getItem(LOCAL_PREFS_KEY);

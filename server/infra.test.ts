@@ -7,6 +7,7 @@ import {
   envInt,
   mapLimit,
   parseTrustProxy,
+  securityHeaders,
   TtlCache,
   UpstreamUnavailableError,
 } from './infra';
@@ -263,5 +264,31 @@ describe('env helpers', () => {
   it('envInt falls back on missing, zero, negative or non-integer input', () => {
     assert.equal(envInt('45', 10), 45);
     for (const bad of [undefined, '', '0', '-3', '2.5', 'abc']) assert.equal(envInt(bad, 10), 10);
+  });
+});
+
+describe('securityHeaders', () => {
+  function headersFor(isProd: boolean) {
+    const headers: Record<string, string> = {};
+    let passed = false;
+    const res = { setHeader: (k: string, v: string) => void (headers[k] = v) } as unknown as Response;
+    securityHeaders(isProd)({} as Request, res, (() => {
+      passed = true;
+    }) as NextFunction);
+    return { headers, passed };
+  }
+
+  it('sets the baseline headers and continues', () => {
+    const { headers, passed } = headersFor(false);
+    assert.equal(passed, true);
+    assert.equal(headers['X-Content-Type-Options'], 'nosniff');
+    assert.equal(headers['Referrer-Policy'], 'strict-origin-when-cross-origin');
+    // Firebase popup sign-in needs the popup to keep its opener
+    assert.equal(headers['Cross-Origin-Opener-Policy'], 'same-origin-allow-popups');
+    assert.equal(headers['Strict-Transport-Security'], undefined);
+  });
+
+  it('adds HSTS only in production', () => {
+    assert.match(headersFor(true).headers['Strict-Transport-Security'], /^max-age=\d+/);
   });
 });

@@ -45,10 +45,12 @@ service cloud.firestore {
     }
 
     // True when index i is past the end of the list, or holds a 1-64 char string.
-    // `||` short-circuits, so an out-of-range index is never read.
+    // `||` short-circuits, so an out-of-range index is never read. A non-string value makes matches()
+    // fail with an error, and an error always denies the request. This is kept to as few steps as
+    // possible: rules stop at 1,000 evaluated expressions, and 30 heavier checks used to hit that limit,
+    // which denied every preferences save for a full watchlist.
     function isValidPlayerKeyAt(listVal, i) {
-      return listVal.size() <= i ||
-        (listVal[i] is string && listVal[i].size() >= 1 && listVal[i].size() <= 64);
+      return listVal.size() <= i || listVal[i].matches('^.{1,64}$');
     }
 
     // Rules have no loops, so every slot up to the 30-item cap is checked explicitly.
@@ -210,41 +212,24 @@ service cloud.firestore {
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        (
-          // Action: Update display theme or default stat scope
-          incoming().diff(existing()).affectedKeys().hasOnly(['theme', 'defaultStatScope', 'updatedAt']) ||
-          // Action: Update theme only
-          incoming().diff(existing()).affectedKeys().hasOnly(['theme', 'updatedAt']) ||
-          // Action: Update watchlist or favorite team
-          incoming().diff(existing()).affectedKeys().hasOnly(['favoritePlayerIds', 'favoriteTeam', 'updatedAt']) ||
-          // Action: Update watchlist only
-          incoming().diff(existing()).affectedKeys().hasOnly(['favoritePlayerIds', 'updatedAt']) ||
-          // Action: Update notification preferences
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'notifyCloseGames',
-            'notifyOvertime',
-            'notifyTripleDoubles',
-            'notifyFortyPointGames',
-            'notifyCareerMilestones',
-            'notifyWatchlistOnly',
-            'updatedAt'
-          ]) ||
-          // Action: Full preferences sync
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName',
-            'theme',
-            'defaultStatScope',
-            'favoriteTeam',
-            'favoritePlayerIds',
-            'notifyCloseGames',
-            'notifyOvertime',
-            'notifyTripleDoubles',
-            'notifyFortyPointGames',
-            'notifyCareerMilestones',
-            'notifyWatchlistOnly',
-            'updatedAt'
-          ])
-        );
+        // Allowed changes: any of the editable preference fields (theme, stat scope, watchlist, favorite
+        // team, notification toggles, display name). uid and createdAt can never change. This one check
+        // covers every narrower "action" the app performs; it used to be six overlapping checks, each
+        // recomputing the diff, which pushed large updates past the rules' 1,000-expression limit.
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'theme',
+          'defaultStatScope',
+          'favoriteTeam',
+          'favoritePlayerIds',
+          'notifyCloseGames',
+          'notifyOvertime',
+          'notifyTripleDoubles',
+          'notifyFortyPointGames',
+          'notifyCareerMilestones',
+          'notifyWatchlistOnly',
+          'updatedAt'
+        ]);
 
       allow delete: if isVerified() && isOwner(userId) && isValidId(userId);
 
@@ -280,12 +265,8 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           parentUserExists(userId) &&
-          (
-            // Action: Rename or update comparison players/scope
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'playerIds', 'statScope', 'updatedAt']) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['playerIds', 'statScope', 'updatedAt'])
-          );
+          // Action: rename, or change the players or stat scope
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'playerIds', 'statScope', 'updatedAt']);
 
         allow delete: if isVerified() &&
           isOwner(userId) &&

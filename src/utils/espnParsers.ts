@@ -288,9 +288,10 @@ export function parseEspnByAthleteResponse(
 
     const draftYear = ath.debutYear ?? existing?.draftYear ?? currentYear - 3;
     const experience = Math.max(1, currentYear - draftYear);
+    // Unknown body details stay unknown (0 / empty) and are left off the screen; they are never guessed
     const weightNum = ath.displayWeight
       ? Math.round(toNumber(ath.displayWeight.replace(/lbs/i, '')))
-      : existing?.weight ?? 215;
+      : existing?.weight ?? 0;
 
     const history = existing?.history
       ? [...existing.history.filter((h) => h.season !== season), seasonStats]
@@ -306,9 +307,9 @@ export function parseEspnByAthleteResponse(
       position,
       team,
       conference,
-      height: ath.displayHeight ?? existing?.height ?? '6-6',
-      weight: weightNum || 215,
-      age: ath.age ?? existing?.age ?? 25,
+      height: ath.displayHeight ?? existing?.height ?? '',
+      weight: weightNum || 0,
+      age: ath.age ?? existing?.age ?? 0,
       draftYear,
       experience,
       careerHighPts: existing?.careerHighPts ?? Math.max(Math.round(ppg * 1.55), 12),

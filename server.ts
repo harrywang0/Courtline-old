@@ -36,6 +36,7 @@ import {
   envInt,
   mapLimit,
   parseTrustProxy,
+  securityHeaders,
 } from './server/infra';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -153,12 +154,12 @@ async function loadPlayerDetail(espnId: string) {
   const statsParsed = parseEspnAthleteStats(statsRaw);
   let logParsed = parseEspnAthleteGameLog(gamelogRaw, undefined, 20);
 
-  // If current season has fewer than 20 games played, top up from the previous regular season
+  // If current season has fewer than 20 games played, top up from the previous regular season.
+  // "Previous" is relative to the league's current season (what the default game log returns), not to the
+  // player's latest season on record: for a player who hasn't played yet this season, that would skip
+  // straight past last season.
   if (logParsed.last20.length < 20) {
-    const latestSeasonYear =
-      Number(statsParsed.history[statsParsed.history.length - 1]?.season?.slice(0, 4)) + 1 ||
-      getNbaSeason().endYear;
-    const prevSeasonParam = latestSeasonYear - 1;
+    const prevSeasonParam = getNbaSeason().endYear - 1;
     const prevRaw = await fetchJsonWithTimeout<EspnGameLogResponse>(
       `https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/${espnId}/gamelog?season=${prevSeasonParam}`,
       5000
@@ -355,6 +356,7 @@ async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
 
   app.disable('x-powered-by');
+  app.use(securityHeaders(isProd));
   // req.ip (used for rate limiting) is only the real client when this matches the deployment. See parseTrustProxy.
   app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY, isProd));
 
@@ -548,7 +550,21 @@ async function startServer() {
       console.error(`Production build not found at ${distDir}. Run "npm run build" before "npm start".`);
       process.exit(1);
     }
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders(res, filePath) {
+          const rel = path.relative(distDir, filePath).split(path.sep).join('/');
+          if (rel.startsWith('assets/')) {
+            // Vite puts a content hash in these file names, so they never change once deployed
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else {
+            // index.html, the service worker and the manifest must be re-checked on every visit, or
+            // users get stuck on an old version of the app
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (req, res) => {
       // A missing file (/old-bundle.js, /favicon.png) is a 404, not a client-side route. Serving the
       // HTML shell for it breaks caches and makes service workers store the wrong thing.
@@ -556,6 +572,7 @@ async function startServer() {
         res.status(404).type('text/plain').send('Not found');
         return;
       }
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(indexHtml);
     });
   } else {

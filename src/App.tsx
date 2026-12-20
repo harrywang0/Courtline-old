@@ -1,11 +1,17 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { FirebaseError } from 'firebase/app';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { Activity, GitCompare, LogOut, Moon, Sun, Users, X } from 'lucide-react';
 import { FALLBACK_SEASON_LABEL, INITIAL_LIVE_GAMES, NBA_PLAYERS } from './data/nbaPlayers';
 import { auth, googleProvider } from './firebase/firebase';
 import {
+  clearComparisonsDirty,
+  clearLocalUserData,
+  DEFAULT_PREFERENCES,
+  DEFAULT_SAVED_COMPARISONS,
   deleteCloudComparison,
+  getLocalDataOwner,
+  isComparisonsDirty,
   isDefaultComparisonId,
   isSlotId,
   loadCloudUserPreferences,
@@ -18,6 +24,7 @@ import {
   saveCloudComparison,
   saveLocalComparisons,
   saveLocalPreferences,
+  setLocalDataOwner,
   syncCloudUserPreferences,
 } from './firebase/preferencesService';
 import type {
@@ -32,6 +39,13 @@ import type {
   StatScope,
   UserPreferencesState,
 } from './types/nba';
+import { NBA_TEAMS } from './data/nbaTeams';
+import {
+  computeTrueShootingPct,
+  estimatePer,
+  estimateUsgPct,
+  normalizeEspnPosition,
+} from './utils/espnParsers';
 import {
   advanceLiveSimulationTick,
   findMatchupFromScoreboard,
@@ -53,12 +67,30 @@ import {
 } from './utils/navigationState';
 import { LiveGameCenter } from './components/LiveGameCenter';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { PlayerCompareStudio } from './components/PlayerCompareStudio';
-import { PlayerDetailModal } from './components/PlayerDetailModal';
 import { PlayerDirectory } from './components/PlayerDirectory';
 import { PWAInstallButton } from './components/PWAInstallButton';
 
+// The Matchup screen and the player profile carry the charting library, so they load only when first opened
+const PlayerCompareStudio = lazy(() =>
+  import('./components/PlayerCompareStudio').then((m) => ({ default: m.PlayerCompareStudio }))
+);
+const PlayerDetailModal = lazy(() =>
+  import('./components/PlayerDetailModal').then((m) => ({ default: m.PlayerDetailModal }))
+);
+
+function ScreenLoading() {
+  return (
+    <p className="py-10 text-center text-sm font-mono text-slate-500 dark:text-slate-400">Loading...</p>
+  );
+}
+
 type ActiveTab = 'live' | 'players' | 'compare';
+
+/** "5-12" → [5, 12]; anything else → [0, 0]. */
+function parseMadeAttempted(value: string): [number, number] {
+  const m = /^(\d+)-(\d+)$/.exec(value.trim());
+  return m ? [Number(m[1]), Number(m[2])] : [0, 0];
+}
 
 interface EspnPlayerDetailResponse {
   source?: string;
@@ -300,6 +332,16 @@ export default function App() {
       }
 
       setSyncStatus('Loading cloud preferences...');
+      // Local data saved for a different account on this browser must not be shown to, or uploaded into,
+      // this one. Anonymous local data (no owner yet) is kept and merged into the account as before.
+      const owner = getLocalDataOwner();
+      if (owner && owner !== nextUser.uid) {
+        prefsRef.current = DEFAULT_PREFERENCES;
+        savedComparisonsRef.current = DEFAULT_SAVED_COMPARISONS;
+        setPreferences(DEFAULT_PREFERENCES);
+        setSavedComparisons(DEFAULT_SAVED_COMPARISONS);
+      }
+      setLocalDataOwner(nextUser.uid);
       try {
         const cloudPrefs = await loadCloudUserPreferences(nextUser);
         if (cloudPrefs) {
@@ -425,9 +467,14 @@ export default function App() {
               ? data.careerPointsTotal
               : p.careerPointsTotal;
           const nextHigh = Math.max(p.careerHighPts, data.seasonHighPts ?? 0);
+          // A placeholder's season line was one game; swap in the real season once it is known
+          const realSeason = p.isPlaceholder
+            ? data.history?.find((h) => h.season === p.seasonStats.season)
+            : undefined;
 
           return {
             ...p,
+            ...(realSeason ? { seasonStats: realSeason, isPlaceholder: false } : {}),
             detailsLoaded: true,
             history: nextHistory,
             careerStats: nextCareer,
@@ -533,19 +580,38 @@ export default function App() {
     }
   }, [activeTab, focusPlayer, rosterSource, loadPlayerDetails]);
 
+  // Only real scoreboard games may drive matchups and the "today's games" filter. The bundled sample games
+  // (shown, clearly labelled, on the Live tab when the feed is down) are made up.
+  const realGames = useMemo(() => (espnSourceActive ? games : []), [espnSourceActive, games]);
+  // The Live tab shows nothing until the first scoreboard request has answered, so sample games never
+  // appear as "live" while the real feed is still loading.
+  const liveTabGames = espnSourceActive || scoreboardAttempted ? games : [];
+  // Per-player live lines (`liveBox`) only exist in the bundled sample data. They belong with the sample games,
+  // so they are shown only while the Live tab is openly showing those, never next to real games or on Matchup.
+  const showingSampleGames = !espnSourceActive && scoreboardAttempted;
+  const playersWithoutSampleLive = useMemo(
+    () => players.map((p) => (p.liveBox ? { ...p, liveBox: undefined } : p)),
+    [players]
+  );
+  const liveTabPlayers = showingSampleGames ? players : playersWithoutSampleLive;
+  const matchupFocusPlayer = useMemo(
+    () => (focusPlayer?.liveBox ? { ...focusPlayer, liveBox: undefined } : focusPlayer),
+    [focusPlayer]
+  );
+
   // Determine focus player's current live or next upcoming matchup (scoreboard first, then ESPN team schedule)
   const focusMatchup = useMemo<NextTeamMatchup | null>(() => {
     if (!focusPlayer) return null;
-    const fromBoard = findMatchupFromScoreboard(focusPlayer.team, games);
+    const fromBoard = findMatchupFromScoreboard(focusPlayer.team, realGames);
     if (fromBoard) return fromBoard;
     return teamMatchups[focusPlayer.team] ?? null;
-  }, [focusPlayer, games, teamMatchups]);
+  }, [focusPlayer, realGames, teamMatchups]);
 
   // Fetch ESPN team next-game schedule when focus player's team has no live/scheduled game on today's scoreboard
   useEffect(() => {
     if (!focusPlayer) return;
     const team = focusPlayer.team;
-    const fromBoard = findMatchupFromScoreboard(team, games);
+    const fromBoard = findMatchupFromScoreboard(team, realGames);
     if (fromBoard) return;
     if (Object.prototype.hasOwnProperty.call(teamMatchups, team)) return;
     if (matchupRequestsRef.current.has(team)) return;
@@ -577,7 +643,7 @@ export default function App() {
         matchupRequestsRef.current.delete(team);
         setLoadingMatchupTeam((curr) => (curr === team ? null : curr));
       });
-  }, [focusPlayer, games, teamMatchups]);
+  }, [focusPlayer, realGames, teamMatchups]);
 
   // Demo mode: a clearly labelled simulation for when live scores are unavailable. It only runs when the
   // user turns it on.
@@ -730,62 +796,65 @@ export default function App() {
         handleSelectPlayerModal(existing.id, { espnId: existing.espnId, name: existing.name });
         return;
       }
-      // If a brand-new call-up/two-way player isn't in byathlete yet, add a lightweight entry and hydrate via ESPN
+      // A brand-new call-up or two-way player may be missing from the roster feed. Build a placeholder from the
+      // real box-score line only: unknown bio details stay blank, and the season line covers just this game
+      // until loadPlayerDetails replaces it with the player's real season.
+      const [fgm, fga] = parseMadeAttempted(boxPlayer.fg);
+      const [tpm, tpa] = parseMadeAttempted(boxPlayer.threePt);
+      const [ftm, fta] = parseMadeAttempted(boxPlayer.ft);
+      const pct = (made: number, att: number) => (att > 0 ? Math.round((made / att) * 1000) / 10 : 0);
+      const gameLine: SeasonStatLine = {
+        season: seasonLabel,
+        team: boxPlayer.team,
+        gp: 1,
+        mpg: boxPlayer.min,
+        ppg: boxPlayer.pts,
+        rpg: boxPlayer.reb,
+        apg: boxPlayer.ast,
+        spg: boxPlayer.stl,
+        bpg: boxPlayer.blk,
+        tov: boxPlayer.tov,
+        fgPct: pct(fgm, fga),
+        threePct: pct(tpm, tpa),
+        tpm,
+        ftPct: pct(ftm, fta),
+        tsPct: computeTrueShootingPct(boxPlayer.pts, fga, fta),
+        per: estimatePer({
+          mpg: boxPlayer.min,
+          ppg: boxPlayer.pts,
+          rpg: boxPlayer.reb,
+          apg: boxPlayer.ast,
+          spg: boxPlayer.stl,
+          bpg: boxPlayer.blk,
+          tov: boxPlayer.tov,
+          fgm,
+          fga,
+          ftm,
+          fta,
+        }),
+        usgPct: estimateUsgPct(fga, fta, boxPlayer.tov, boxPlayer.min),
+        plusMinus: boxPlayer.plusMinus,
+      };
       const synthetic: NBAPlayer = {
         id: boxPlayer.playerId,
         espnId: boxPlayer.espnId,
         dataSource: 'espn',
         detailsLoaded: false,
+        isPlaceholder: true,
         name: boxPlayer.name,
         jersey: boxPlayer.jersey,
-        position: 'SF',
+        position: normalizeEspnPosition(boxPlayer.position),
         team: boxPlayer.team,
-        conference: 'West',
-        height: '6-6',
-        weight: 215,
-        age: 24,
-        draftYear: 2024,
-        experience: 2,
-        careerHighPts: Math.max(boxPlayer.pts, 10),
-        careerPointsTotal: boxPlayer.pts,
-        seasonStats: {
-          season: seasonLabel,
-          team: boxPlayer.team,
-          gp: 1,
-          mpg: boxPlayer.min,
-          ppg: boxPlayer.pts,
-          rpg: boxPlayer.reb,
-          apg: boxPlayer.ast,
-          spg: boxPlayer.stl,
-          bpg: boxPlayer.blk,
-          tov: boxPlayer.tov,
-          fgPct: 45,
-          threePct: 35,
-          ftPct: 78,
-          tsPct: 55,
-          per: 15,
-          usgPct: 18,
-          plusMinus: boxPlayer.plusMinus,
-        },
-        careerStats: {
-          season: 'Career',
-          team: boxPlayer.team,
-          gp: 1,
-          mpg: boxPlayer.min,
-          ppg: boxPlayer.pts,
-          rpg: boxPlayer.reb,
-          apg: boxPlayer.ast,
-          spg: boxPlayer.stl,
-          bpg: boxPlayer.blk,
-          tov: boxPlayer.tov,
-          fgPct: 45,
-          threePct: 35,
-          ftPct: 78,
-          tsPct: 55,
-          per: 15,
-          usgPct: 18,
-          plusMinus: boxPlayer.plusMinus,
-        },
+        conference: NBA_TEAMS[boxPlayer.team]?.conference ?? 'West',
+        height: '',
+        weight: 0,
+        age: 0,
+        draftYear: 0,
+        experience: 0,
+        careerHighPts: boxPlayer.pts,
+        careerPointsTotal: 0,
+        seasonStats: gameLine,
+        careerStats: { ...gameLine, season: 'Career' },
         history: [],
         last10: [],
         last20: [],
@@ -945,7 +1014,32 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
-    await signOut(auth);
+    const currentUser = user;
+    if (currentUser) {
+      // Push anything still waiting to reach the cloud before the local copy is wiped
+      if (syncTimerRef.current) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+        await syncCloudUserPreferences(currentUser, prefsRef.current).catch(() => undefined);
+      }
+      if (isComparisonsDirty(currentUser.uid)) {
+        await reconcileCloudComparisons(currentUser, savedComparisonsRef.current).catch(() => undefined);
+      }
+    }
+    try {
+      await signOut(auth);
+    } catch {
+      setAuthError('Unable to sign out. Please try again.');
+      return;
+    }
+    // This browser may be shared: leave nothing of the signed-out account behind
+    clearLocalUserData();
+    setLocalDataOwner(null);
+    if (currentUser) clearComparisonsDirty(currentUser.uid);
+    prefsRef.current = DEFAULT_PREFERENCES;
+    savedComparisonsRef.current = DEFAULT_SAVED_COMPARISONS;
+    setPreferences(DEFAULT_PREFERENCES);
+    setSavedComparisons(DEFAULT_SAVED_COMPARISONS);
   };
 
   const selectedPlayer = useMemo(
@@ -1111,9 +1205,10 @@ export default function App() {
 
       {/* Main Content Viewport */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-2.5 sm:pt-4 pb-24 md:pb-10">
+        <Suspense fallback={<ScreenLoading />}>
         {selectedPlayer && (
           <PlayerDetailModal
-            player={selectedPlayer}
+            player={selectedPlayer.liveBox ? { ...selectedPlayer, liveBox: undefined } : selectedPlayer}
             seasonLabel={seasonLabel}
             previousScreenLabel={previousScreenLabelMap[returnTab]}
             isLoadingDetails={Boolean(loadingDetailIds[selectedPlayer.id])}
@@ -1129,8 +1224,8 @@ export default function App() {
         {activeTab === 'live' && (
           <div className={selectedPlayer ? 'hidden' : undefined}>
             <LiveGameCenter
-              games={games}
-              players={players}
+              games={liveTabGames}
+              players={liveTabPlayers}
               seasonLabel={seasonLabel}
               isLiveRunning={isLiveRunning}
               isSyncingEspn={isSyncingEspn}
@@ -1163,8 +1258,8 @@ export default function App() {
         {activeTab === 'players' && (
           <div className={selectedPlayer ? 'hidden' : undefined}>
             <PlayerDirectory
-              players={players}
-              games={games}
+              players={playersWithoutSampleLive}
+              games={realGames}
               seasonLabel={seasonLabel}
               rosterSource={rosterSource}
               defaultScope={preferences.defaultStatScope}
@@ -1179,10 +1274,10 @@ export default function App() {
 
         {activeTab === 'compare' && !selectedPlayer && (
           <PlayerCompareStudio
-            players={players}
+            players={playersWithoutSampleLive}
             seasonLabel={seasonLabel}
             isLoadingHistory={isFocusPlayerLoading}
-            focusPlayer={focusPlayer}
+            focusPlayer={matchupFocusPlayer}
             focusMatchup={focusMatchup}
             isLoadingMatchup={Boolean(focusPlayer && loadingMatchupTeam === focusPlayer.team)}
             savedComparisons={savedComparisons}
@@ -1194,6 +1289,7 @@ export default function App() {
             onSelectPlayerDetail={(p) => handleSelectPlayerModal(p.id)}
           />
         )}
+        </Suspense>
       </main>
 
       {/* Quiet Desktop Footer */}

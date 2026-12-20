@@ -49,6 +49,7 @@ import {
 } from '../utils/nbaAnalytics';
 import { CenteredChartInspector } from './CenteredChartInspector';
 import { PlayerAvatar } from './PlayerAvatar';
+import { playerBioParts } from '../utils/playerBio';
 
 interface PlayerCompareStudioProps {
   players: NBAPlayer[];
@@ -478,8 +479,10 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                   {focusPlayer.name}
                 </h2>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 truncate">
-                  {playerTeamInfo ? `${playerTeamInfo.city} ${playerTeamInfo.name}` : focusPlayer.team} ·{' '}
-                  {focusPlayer.position} · #{focusPlayer.jersey} · Age {focusPlayer.age}
+                  {[
+                    playerTeamInfo ? `${playerTeamInfo.city} ${playerTeamInfo.name}` : focusPlayer.team,
+                    ...playerBioParts(focusPlayer),
+                  ].join(' · ')}
                   {focusPlayer.dataSource === 'espn' ? ' · Live Stats' : ''}
                 </p>
               </div>

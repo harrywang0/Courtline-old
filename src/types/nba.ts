@@ -104,6 +104,9 @@ export interface NBAPlayer {
   headshotUrl?: string;
   dataSource?: 'espn' | 'cached';
   detailsLoaded?: boolean;
+  /** Built from a single box-score line because the player was missing from the roster feed. Its season
+   * line covers that one game until the player's real stats load. */
+  isPlaceholder?: boolean;
   name: string;
   jersey: string;
   position: Position;

@@ -33,6 +33,7 @@ import {
 } from '../utils/nbaAnalytics';
 import { CenteredChartInspector } from './CenteredChartInspector';
 import { PlayerAvatar } from './PlayerAvatar';
+import { playerBioParts } from '../utils/playerBio';
 
 interface PlayerDetailModalProps {
   player: NBAPlayer;
@@ -402,7 +403,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
               {player.name}
             </h1>
             <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400 truncate">
-              {teamInfo ? `${teamInfo.city} ${teamInfo.name}` : player.team} · {player.position} · #{player.jersey} · Age {player.age} · {player.height} · {player.weight} lbs
+              {[teamInfo ? `${teamInfo.city} ${teamInfo.name}` : player.team, ...playerBioParts(player, { includeBody: true })].join(' · ')}
               {player.dataSource === 'espn' ? ' · Live Stats' : ''}
             </p>
           </div>

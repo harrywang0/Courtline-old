@@ -317,7 +317,13 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
           </span>
         </div>
 
-        {games.length === 0 ? (
+        {games.length === 0 && !espnSourceActive && !isSampleData ? (
+          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-8 text-center">
+            <p className="text-sm font-medium text-slate-500 dark:text-slate-400 font-mono">
+              Loading today&apos;s games...
+            </p>
+          </div>
+        ) : games.length === 0 ? (
           <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-8 text-center space-y-2">
             <p className="text-base font-semibold text-slate-900 dark:text-white">
               No games scheduled today
