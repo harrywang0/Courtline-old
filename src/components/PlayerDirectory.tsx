@@ -185,7 +185,7 @@ export const PlayerDirectory: React.FC<PlayerDirectoryProps> = ({
             {effectiveTodaysGamesOnly
               ? `Top scorers across today's ${games.length} available ${games.length === 1 ? 'game' : 'games'} (${availableTeams.length} teams) · Ranked by ${scope === 'live' ? 'Live PTS' : `${seasonLabel} PPG`}.`
               : rosterSource === 'espn'
-                ? `Live ESPN Stats · ${players.length} active players across all 30 franchises · Switch between ${seasonLabel} averages, career history, last 20 or 10 games, and live box scores.`
+                ? `Live Stats · ${players.length} active players across all 30 franchises · Switch between ${seasonLabel} averages, career history, last 20 or 10 games, and live box scores.`
                 : `All 30 franchises · ${players.length} players · Switch between ${seasonLabel} averages, career history, last 20 or 10 games, and live box scores.`}
           </p>
         </div>

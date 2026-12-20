@@ -94,8 +94,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
@@ -103,9 +103,22 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      // Firebase alone is ~600 kB before compression (~180 kB sent); it is split off and cached on purpose
+      chunkSizeWarningLimit: 650,
+      rolldownOptions: {
+        output: {
+          // Firebase in its own long-cached file, so an app update doesn't make returning visitors
+          // re-download it. (The chart library is already split off by the lazy-loaded screens in App.tsx.)
+          codeSplitting: {
+            groups: [{ name: 'firebase', test: /node_modules[\\/](@firebase|firebase)[\\/]/ }],
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {

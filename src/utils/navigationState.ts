@@ -1,4 +1,4 @@
-export type AppTab = 'live' | 'players' | 'compare' | 'alerts';
+export type AppTab = 'live' | 'players' | 'compare';
 
 export interface TabNavigationState<T extends AppTab = AppTab> {
   activeTab: T;
@@ -20,7 +20,7 @@ export interface TabNavigationResult<T extends AppTab = AppTab> {
  *   Players restores the active selected player.
  * - Tapping Players while already viewing a player profile returns to the
  *   Players directory so the user can browse and pick another player.
- * - Navigating to Matchup, Live, or Alerts clears the overlay player view while
+ * - Navigating to Matchup or Live clears the overlay player view while
  *   keeping `lastSelectedPlayerId` intact for Matchup and return navigation.
  */
 export function resolveTabNavigation<T extends AppTab = AppTab>(

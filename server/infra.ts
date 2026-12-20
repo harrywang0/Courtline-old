@@ -217,6 +217,21 @@ export function parseTrustProxy(value: string | undefined, isProd: boolean): boo
   return v;
 }
 
+/**
+ * Baseline security headers for every response. HSTS is only sent in production, where the site is served
+ * over HTTPS. Framing is not blocked, because AI Studio previews the app inside an iframe.
+ */
+export function securityHeaders(isProd: boolean): RequestHandler {
+  return (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    if (isProd) res.setHeader('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
+    next();
+  };
+}
+
 /** Positive integer from an env var, or the default when unset/invalid. */
 export function envInt(value: string | undefined, fallback: number): number {
   const n = Number(value);

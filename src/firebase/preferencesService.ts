@@ -14,7 +14,6 @@ import {
 import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import type {
-  MilestoneAlert,
   SavedComparisonPreset,
   StatScope,
   UserPreferencesState,
@@ -28,7 +27,6 @@ import {
 
 const LOCAL_PREFS_KEY = 'courtline_prefs_v1';
 const LOCAL_COMPARISONS_KEY = 'courtline_comparisons_v1';
-const LOCAL_ALERTS_KEY = 'courtline_alerts_v1';
 
 export const DEFAULT_PREFERENCES: UserPreferencesState = {
   theme: 'dark',
@@ -109,6 +107,49 @@ export function markComparisonsDirty(uid: string): void {
   writeFlag(comparisonsDirtyKey(uid), true);
 }
 
+export function isComparisonsDirty(uid: string): boolean {
+  return readFlag(comparisonsDirtyKey(uid));
+}
+
+/** Forget a failed write. Used on sign-out once local data is wiped, so an empty local list can never
+ * "win" on the next sign-in and delete the account's cloud comparisons. */
+export function clearComparisonsDirty(uid: string): void {
+  writeFlag(comparisonsDirtyKey(uid), false);
+}
+
+// The account the local copy of preferences and comparisons belongs to. Local data is shared by everyone
+// using this browser, so without this the next person to sign in would get (and upload) the last one's data.
+const LOCAL_OWNER_KEY = 'courtline_local_owner_v1';
+
+export function getLocalDataOwner(): string | null {
+  try {
+    return localStorage.getItem(LOCAL_OWNER_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setLocalDataOwner(uid: string | null): void {
+  try {
+    if (uid) localStorage.setItem(LOCAL_OWNER_KEY, uid);
+    else localStorage.removeItem(LOCAL_OWNER_KEY);
+  } catch {
+    // Ignore storage errors in private browsing
+  }
+}
+
+/** Remove this browser's local preferences and comparisons (on sign-out). */
+export function clearLocalUserData(): void {
+  try {
+    localStorage.removeItem(LOCAL_PREFS_KEY);
+    localStorage.removeItem(LOCAL_COMPARISONS_KEY);
+    // Left behind by versions that had an Alerts tab
+    localStorage.removeItem('courtline_alerts_v1');
+  } catch {
+    // Ignore storage errors in private browsing
+  }
+}
+
 export function loadLocalPreferences(): UserPreferencesState {
   try {
     const raw = localStorage.getItem(LOCAL_PREFS_KEY);
@@ -147,25 +188,6 @@ export function loadLocalComparisons(): SavedComparisonPreset[] {
 export function saveLocalComparisons(list: SavedComparisonPreset[]): void {
   try {
     localStorage.setItem(LOCAL_COMPARISONS_KEY, JSON.stringify(list.slice(0, 20)));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-export function loadLocalAlerts(fallback: MilestoneAlert[]): MilestoneAlert[] {
-  try {
-    const raw = localStorage.getItem(LOCAL_ALERTS_KEY);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as MilestoneAlert[];
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-export function saveLocalAlerts(alerts: MilestoneAlert[]): void {
-  try {
-    localStorage.setItem(LOCAL_ALERTS_KEY, JSON.stringify(alerts.slice(0, 40)));
   } catch {
     // Ignore storage quota errors
   }

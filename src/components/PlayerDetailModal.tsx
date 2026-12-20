@@ -33,6 +33,7 @@ import {
 } from '../utils/nbaAnalytics';
 import { CenteredChartInspector } from './CenteredChartInspector';
 import { PlayerAvatar } from './PlayerAvatar';
+import { playerBioParts } from '../utils/playerBio';
 
 interface PlayerDetailModalProps {
   player: NBAPlayer;
@@ -402,8 +403,8 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
               {player.name}
             </h1>
             <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400 truncate">
-              {teamInfo ? `${teamInfo.city} ${teamInfo.name}` : player.team} · {player.position} · #{player.jersey} · Age {player.age} · {player.height} · {player.weight} lbs
-              {player.dataSource === 'espn' ? ' · Live ESPN Stats' : ''}
+              {[teamInfo ? `${teamInfo.city} ${teamInfo.name}` : player.team, ...playerBioParts(player, { includeBody: true })].join(' · ')}
+              {player.dataSource === 'espn' ? ' · Live Stats' : ''}
             </p>
           </div>
         </div>
@@ -428,7 +429,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
       <div className="space-y-4">
         {isLoadingDetails && (
           <p className="text-xs font-mono text-[#EA580C]">
-            Syncing multi-season ESPN career averages and last 20 game logs...
+            Syncing multi-season career averages and last 20 game logs...
           </p>
         )}
 
@@ -1317,7 +1318,7 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
             ) : (
               <p className="text-xs text-slate-500 dark:text-slate-400 py-6 text-center">
                 {isLoadingDetails
-                  ? 'Loading last 20 ESPN game logs...'
+                  ? 'Loading last 20 game logs...'
                   : 'No recent regular-season games logged yet.'}
               </p>
             )}
