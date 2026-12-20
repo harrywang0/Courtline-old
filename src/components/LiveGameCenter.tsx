@@ -166,7 +166,7 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
               <span>{seasonLabel} Regular Season</span>
               <span aria-hidden="true">·</span>
               <span>
-                {espnSourceActive ? 'Live ESPN Feed' : isSampleData ? 'Sample Games (feed unavailable)' : 'Connecting to ESPN...'}
+                {espnSourceActive ? 'Live Feed' : isSampleData ? 'Sample Games (feed unavailable)' : 'Connecting to live feed...'}
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums text-[#F97316]">
@@ -228,8 +228,8 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
           >
             <p className="min-w-0">
               {demoMode
-                ? 'Demo running: the scores and alerts below are simulated, not real games.'
-                : "Live scores aren't available right now, so these are sample games, not real results. Real alerts resume on their own once scores load."}
+                ? 'Demo running: the scores below are simulated, not real games.'
+                : "Live scores aren't available right now, so these are sample games, not real results. Real scores return on their own once they load."}
             </p>
             <button
               type="button"
@@ -521,7 +521,7 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
                         <span>{game.arena}</span>
                         <span className="font-mono tabular-nums">
                           {game.source === 'espn'
-                            ? 'ESPN Official Box Score'
+                            ? 'Box Score'
                             : `${game.leadChanges} lead changes`}
                           {game.isOvertime ? ' · Overtime' : ''}
                         </span>
@@ -583,8 +583,8 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
                           <h3 className="font-display text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
                             {gameBoxScore
                               ? game.status === 'live'
-                                ? 'Live ESPN Box Score'
-                                : 'Final ESPN Box Score'
+                                ? 'Live Box Score'
+                                : 'Final Box Score'
                               : `Matchup Leaders · ${seasonLabel} Averages`}
                           </h3>
                           {gameBoxScore && (
@@ -632,7 +632,7 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
 
                       {isBoxLoading ? (
                         <p className="text-sm text-slate-500 dark:text-slate-400 py-6 font-mono">
-                          Loading live ESPN box score...
+                          Loading live box score...
                         </p>
                       ) : gameBoxScore && visibleEspnBoxPlayers.length > 0 ? (
                         <div className="divide-y divide-slate-200/70 dark:divide-white/8">
@@ -838,7 +838,7 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
             {livePlayers.length > 0 ? 'Active Night Performers' : `${seasonLabel} League Scoring Leaders`}
           </h2>
           <span className="text-xs text-slate-500 dark:text-slate-400">
-            Click any player to inspect live ESPN career &amp; 20-game trends
+            Click any player to inspect live career &amp; 20-game trends
           </span>
         </div>
 

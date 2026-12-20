@@ -419,7 +419,7 @@ async function startServer() {
           );
           const parsed = parseEspnByAthleteResponse(raw, curatedById);
           if (parsed.players.length === 0) {
-            throw new Error('Empty ESPN athlete response');
+            throw new Error('Empty athlete response');
           }
           return {
             source: 'espn' as const,
@@ -450,13 +450,13 @@ async function startServer() {
     route(async (req, res) => {
       const espnId = req.params.espnId;
       if (!/^\d{1,12}$/.test(espnId)) {
-        res.status(400).json({ error: 'Invalid ESPN player identifier' });
+        res.status(400).json({ error: 'Invalid player identifier' });
         return;
       }
       try {
         res.json(await playerDetailLoader.load(espnId, () => loadPlayerDetail(espnId)));
       } catch {
-        res.status(502).json({ error: 'Unable to load player history from ESPN right now' });
+        res.status(502).json({ error: 'Unable to load player history right now' });
       }
     })
   );
@@ -467,7 +467,7 @@ async function startServer() {
     route(async (req, res) => {
       const espnEventId = req.params.espnEventId;
       if (!/^\d{1,14}$/.test(espnEventId)) {
-        res.status(400).json({ error: 'Invalid ESPN game identifier' });
+        res.status(400).json({ error: 'Invalid game identifier' });
         return;
       }
       try {
@@ -483,7 +483,7 @@ async function startServer() {
         });
         res.json(entry.payload);
       } catch {
-        res.status(502).json({ error: 'Unable to load box score from ESPN right now' });
+        res.status(502).json({ error: 'Unable to load box score right now' });
       }
     })
   );
@@ -528,7 +528,7 @@ async function startServer() {
       try {
         res.json(await opponentSplitLoader.load(`${espnId}:${normOpp}`, () => loadOpponentSplit(espnId, normOpp)));
       } catch {
-        res.status(502).json({ error: 'Unable to load opponent splits from ESPN right now' });
+        res.status(502).json({ error: 'Unable to load opponent splits right now' });
       }
     })
   );

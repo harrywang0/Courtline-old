@@ -480,7 +480,7 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 truncate">
                   {playerTeamInfo ? `${playerTeamInfo.city} ${playerTeamInfo.name}` : focusPlayer.team} ·{' '}
                   {focusPlayer.position} · #{focusPlayer.jersey} · Age {focusPlayer.age}
-                  {focusPlayer.dataSource === 'espn' ? ' · Live ESPN Stats' : ''}
+                  {focusPlayer.dataSource === 'espn' ? ' · Live Stats' : ''}
                 </p>
               </div>
             </button>
@@ -1198,7 +1198,7 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
             ) : (
               <p className="text-xs text-slate-500 dark:text-slate-400 py-6 text-center">
                 {isSplitLoading || isLoadingHistory
-                  ? `Loading last 6 ESPN games for ${focusPlayer.name} vs ${activeOpponent}...`
+                  ? `Loading last 6 games for ${focusPlayer.name} vs ${activeOpponent}...`
                   : `${focusPlayer.name} has no prior regular-season games logged against ${oppTeamInfo ? `${oppTeamInfo.city} ${oppTeamInfo.name}` : activeOpponent}.`}
               </p>
             )}
@@ -1218,7 +1218,7 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
               </h2>
               <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
                 {isSplitLoading || isLoadingHistory
-                  ? `Syncing ESPN splits vs ${activeOpponent}...`
+                  ? `Syncing splits vs ${activeOpponent}...`
                   : hasHistory
                     ? `${activeSplit!.gamesPlayed} GP (${activeSplit!.seasonsSpan}) compared against ${baselineLabel}`
                     : `No multi-season games on file vs ${activeOpponent} yet`}
@@ -1614,7 +1614,7 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                   Season-by-Season History vs {activeOpponent}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Annual ESPN matchup splits for {focusPlayer.name} against {oppTeamInfo ? `${oppTeamInfo.city} ${oppTeamInfo.name}` : activeOpponent}.
+                  Annual matchup splits for {focusPlayer.name} against {oppTeamInfo ? `${oppTeamInfo.city} ${oppTeamInfo.name}` : activeOpponent}.
                 </p>
               </div>
               <div className="overflow-x-auto">

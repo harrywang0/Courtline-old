@@ -14,7 +14,6 @@ import {
 import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import type {
-  MilestoneAlert,
   SavedComparisonPreset,
   StatScope,
   UserPreferencesState,
@@ -28,7 +27,6 @@ import {
 
 const LOCAL_PREFS_KEY = 'courtline_prefs_v1';
 const LOCAL_COMPARISONS_KEY = 'courtline_comparisons_v1';
-const LOCAL_ALERTS_KEY = 'courtline_alerts_v1';
 
 export const DEFAULT_PREFERENCES: UserPreferencesState = {
   theme: 'dark',
@@ -147,25 +145,6 @@ export function loadLocalComparisons(): SavedComparisonPreset[] {
 export function saveLocalComparisons(list: SavedComparisonPreset[]): void {
   try {
     localStorage.setItem(LOCAL_COMPARISONS_KEY, JSON.stringify(list.slice(0, 20)));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-export function loadLocalAlerts(fallback: MilestoneAlert[]): MilestoneAlert[] {
-  try {
-    const raw = localStorage.getItem(LOCAL_ALERTS_KEY);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as MilestoneAlert[];
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-export function saveLocalAlerts(alerts: MilestoneAlert[]): void {
-  try {
-    localStorage.setItem(LOCAL_ALERTS_KEY, JSON.stringify(alerts.slice(0, 40)));
   } catch {
     // Ignore storage quota errors
   }

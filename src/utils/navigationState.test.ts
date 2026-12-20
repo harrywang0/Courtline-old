@@ -102,16 +102,16 @@ test('switching to Live or Alerts closes the active player view cleanly', () => 
   );
   assert.deepEqual(toLive, { activeTab: 'live', selectedPlayerId: null });
 
-  const toAlerts = resolveTabNavigation(
+  const compareToLive = resolveTabNavigation(
     {
       activeTab: 'compare',
       selectedPlayerId: null,
       lastSelectedPlayerId: 'luka-doncic',
       hasUserSelectedPlayer: true,
     },
-    'alerts'
+    'live'
   );
-  assert.deepEqual(toAlerts, { activeTab: 'alerts', selectedPlayerId: null });
+  assert.deepEqual(compareToLive, { activeTab: 'live', selectedPlayerId: null });
 });
 
 test('toggleLockedLiveGame locks, switches, and unlocks Live games cleanly', () => {
@@ -153,7 +153,7 @@ test('shouldResetViewportScroll returns true when switching tabs or entering/exi
   assert.equal(
     shouldResetViewportScroll(
       { activeTab: 'compare', selectedPlayerId: null },
-      { activeTab: 'alerts', selectedPlayerId: null }
+      { activeTab: 'live', selectedPlayerId: null }
     ),
     true
   );
@@ -198,7 +198,6 @@ test('per-tab scroll positions persist independently for all tabs and never mirr
   assert.equal(getSavedViewScrollPosition(positions, 'tab:live'), 0);
   assert.equal(getSavedViewScrollPosition(positions, 'tab:players'), 0);
   assert.equal(getSavedViewScrollPosition(positions, 'tab:compare'), 0);
-  assert.equal(getSavedViewScrollPosition(positions, 'tab:alerts'), 0);
 
   // Scroll each tab to a different position
   positions = saveViewScrollPosition(positions, 'tab:live', 640);
@@ -208,16 +207,14 @@ test('per-tab scroll positions persist independently for all tabs and never mirr
   assert.equal(getSavedViewScrollPosition(positions, 'tab:compare'), 0);
 
   positions = saveViewScrollPosition(positions, 'tab:compare', 485.4);
-  assert.equal(getSavedViewScrollPosition(positions, 'tab:alerts'), 0);
+  assert.equal(getSavedViewScrollPosition(positions, 'tab:live'), 640);
 
-  positions = saveViewScrollPosition(positions, 'tab:alerts', 260);
   positions = saveViewScrollPosition(positions, 'player:nikola-jokic', 790);
 
   // Switching back to any tab restores its own saved position
   assert.equal(getSavedViewScrollPosition(positions, 'tab:live'), 640);
   assert.equal(getSavedViewScrollPosition(positions, 'tab:players'), 1120);
   assert.equal(getSavedViewScrollPosition(positions, 'tab:compare'), 485);
-  assert.equal(getSavedViewScrollPosition(positions, 'tab:alerts'), 260);
   assert.equal(getSavedViewScrollPosition(positions, 'player:nikola-jokic'), 790);
 
   // Resetting a newly opened player view starts it at 0 without affecting any tab
