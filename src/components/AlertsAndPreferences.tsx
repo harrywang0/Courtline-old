@@ -445,7 +445,7 @@ export const AlertsAndPreferences: React.FC<AlertsAndPreferencesProps> = ({
 
             {watchedPlayers.length === 0 ? (
               <p className="text-xs text-slate-500 dark:text-slate-400 py-3">
-                Star any NBA player from Live Games or Players Directory to track milestones here.
+                Star any player from Live Games or Players Directory to track milestones here.
               </p>
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-white/8">
@@ -463,7 +463,6 @@ export const AlertsAndPreferences: React.FC<AlertsAndPreferencesProps> = ({
                         team={player.team}
                         jersey={player.jersey}
                         name={player.name}
-                        headshotUrl={player.headshotUrl}
                         size="sm"
                       />
                       <div className="min-w-0">

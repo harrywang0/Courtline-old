@@ -494,7 +494,7 @@ async function startServer() {
     route(async (req, res) => {
       const rawCode = req.params.teamCode;
       if (!/^[A-Za-z]{2,4}$/.test(rawCode)) {
-        res.status(400).json({ error: 'Invalid NBA team code' });
+        res.status(400).json({ error: 'Invalid team code' });
         return;
       }
       const normCode = normalizeEspnTeamCode(rawCode);

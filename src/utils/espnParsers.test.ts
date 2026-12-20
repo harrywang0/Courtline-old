@@ -17,6 +17,7 @@ import {
   parseEspnOpponentSplits,
   parseEspnScoreboardEvents,
   parseEspnTeamNextMatchup,
+  sanitizeBroadcastLabel,
   toEspnScheduleTeamSlug,
 } from './espnParsers';
 
@@ -99,6 +100,7 @@ describe('ESPN NBA API Parsers', () => {
     assert.equal(p.seasonStats.tpm, 3.8);
     assert.equal(p.seasonStats.tsPct, 60.7);
     assert.ok(p.seasonStats.per > 20);
+    assert.equal(p.headshotUrl, undefined);
   });
 
   it('parses ESPN multi-season athlete stats and career totals', () => {
@@ -761,5 +763,13 @@ describe('ESPN NBA API Parsers', () => {
     assert.equal(fallbackSplit.gamesPlayed, 4);
     assert.equal(fallbackSplit.ppg, 25.0);
     assert.equal(fallbackSplit.recentGames?.length, 4);
+  });
+
+  it('sanitizes broadcast labels to remove NBA verbiage', () => {
+    assert.equal(sanitizeBroadcastLabel('NBA League Pass'), 'League Pass');
+    assert.equal(sanitizeBroadcastLabel('NBA TV'), 'League TV');
+    assert.equal(sanitizeBroadcastLabel('ESPN'), 'ESPN');
+    assert.equal(sanitizeBroadcastLabel(''), 'League Pass');
+    assert.equal(sanitizeBroadcastLabel(undefined), 'League Pass');
   });
 });

@@ -2,14 +2,18 @@ import React, { useState } from 'react';
 import { Download, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
-export const PWAInstallButton: React.FC = () => {
+interface PWAInstallButtonProps {
+  compact?: boolean;
+}
+
+export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = false }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
   if (isInstalled) {
     return (
-      <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
-        Installed as App
+      <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400 whitespace-nowrap shrink-0">
+        {compact ? 'Installed' : 'Installed as App'}
       </span>
     );
   }
@@ -19,10 +23,15 @@ export const PWAInstallButton: React.FC = () => {
       <button
         type="button"
         onClick={() => void install()}
-        className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 text-sm font-semibold rounded-lg bg-[#EA580C] text-white hover:bg-[#DC4F08] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#EA580C]"
+        aria-label="Install Courtline app"
+        className={
+          compact
+            ? 'inline-flex items-center justify-center gap-1.5 min-h-[32px] px-2.5 py-1 text-xs font-semibold rounded-md bg-[#EA580C] text-white hover:bg-[#DC4F08] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#EA580C]'
+            : 'inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 text-sm font-semibold rounded-lg bg-[#EA580C] text-white hover:bg-[#DC4F08] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#EA580C]'
+        }
       >
-        <Download className="w-4 h-4" aria-hidden="true" />
-        Install App
+        <Download className={compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} aria-hidden="true" />
+        {compact ? 'Install' : 'Install App'}
       </button>
     );
   }
@@ -32,10 +41,15 @@ export const PWAInstallButton: React.FC = () => {
       <button
         type="button"
         onClick={() => setShowIOSGuide(true)}
-        className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 text-sm font-medium rounded-lg border border-slate-300 dark:border-white/15 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#EA580C]"
+        aria-label="Install Courtline app"
+        className={
+          compact
+            ? 'inline-flex items-center justify-center gap-1.5 min-h-[32px] px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-white/10 bg-white dark:bg-[#161F2C] text-slate-700 dark:text-slate-200 hover:border-[#EA580C]/50 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#EA580C]'
+            : 'inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 text-sm font-medium rounded-lg border border-slate-300 dark:border-white/15 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#EA580C]'
+        }
       >
-        <Smartphone className="w-4 h-4" aria-hidden="true" />
-        {isIOS ? 'Install on iOS' : 'Mobile App Setup'}
+        <Smartphone className={compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} aria-hidden="true" />
+        {compact ? 'Install' : isIOS ? 'Install on iOS' : 'Mobile App Setup'}
       </button>
 
       {showIOSGuide && (

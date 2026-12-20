@@ -15,10 +15,10 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png'],
         manifest: {
           id: '/',
-          name: 'Courtline NBA Analytics',
+          name: 'Courtline Analytics',
           short_name: 'Courtline',
           description:
-            'Real-time NBA player statistics, historical averages, custom player comparisons, and milestone alerts.',
+            'Real-time basketball player statistics, historical averages, and matchup analytics.',
           theme_color: '#0B0F14',
           background_color: '#0B0F14',
           display: 'standalone',

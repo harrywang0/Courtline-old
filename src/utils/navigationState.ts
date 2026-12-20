@@ -1,15 +1,15 @@
 export type AppTab = 'live' | 'players' | 'compare' | 'alerts';
 
-export interface TabNavigationState {
-  activeTab: AppTab;
+export interface TabNavigationState<T extends AppTab = AppTab> {
+  activeTab: T;
   selectedPlayerId: string | null;
   lastSelectedPlayerId: string | null;
   hasUserSelectedPlayer: boolean;
   keepPlayerOpenOnPlayersTab?: boolean;
 }
 
-export interface TabNavigationResult {
-  activeTab: AppTab;
+export interface TabNavigationResult<T extends AppTab = AppTab> {
+  activeTab: T;
   selectedPlayerId: string | null;
 }
 
@@ -23,22 +23,22 @@ export interface TabNavigationResult {
  * - Navigating to Matchup, Live, or Alerts clears the overlay player view while
  *   keeping `lastSelectedPlayerId` intact for Matchup and return navigation.
  */
-export function resolveTabNavigation(
-  state: TabNavigationState,
-  targetTab: AppTab
-): TabNavigationResult {
+export function resolveTabNavigation<T extends AppTab = AppTab>(
+  state: TabNavigationState<T>,
+  targetTab: T
+): TabNavigationResult<T> {
   if (targetTab === 'players') {
     if (state.activeTab === 'players' && state.selectedPlayerId) {
-      return { activeTab: 'players', selectedPlayerId: null };
+      return { activeTab: targetTab, selectedPlayerId: null };
     }
     const shouldRestorePlayer =
       state.hasUserSelectedPlayer &&
       Boolean(state.lastSelectedPlayerId) &&
       (state.activeTab === 'compare' || Boolean(state.keepPlayerOpenOnPlayersTab));
     if (shouldRestorePlayer && state.lastSelectedPlayerId) {
-      return { activeTab: 'players', selectedPlayerId: state.lastSelectedPlayerId };
+      return { activeTab: targetTab, selectedPlayerId: state.lastSelectedPlayerId };
     }
-    return { activeTab: 'players', selectedPlayerId: null };
+    return { activeTab: targetTab, selectedPlayerId: null };
   }
 
   return { activeTab: targetTab, selectedPlayerId: null };

@@ -179,7 +179,7 @@ export const PlayerDirectory: React.FC<PlayerDirectoryProps> = ({
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white">
-            {effectiveTodaysGamesOnly ? "Today's Scoring Leaders" : 'NBA Player Stats Directory'}
+            {effectiveTodaysGamesOnly ? "Today's Scoring Leaders" : 'Player Stats Directory'}
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
             {effectiveTodaysGamesOnly
@@ -219,7 +219,7 @@ export const PlayerDirectory: React.FC<PlayerDirectoryProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
           <div className="lg:col-span-5 relative">
             <label htmlFor="player-search" className="sr-only">
-              Search NBA players or teams
+              Search players or teams
             </label>
             <Search
               className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -230,14 +230,14 @@ export const PlayerDirectory: React.FC<PlayerDirectoryProps> = ({
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search any NBA player, team, or jersey..."
+              placeholder="Search any player, team, or jersey..."
               className="w-full min-h-[44px] pl-10 pr-4 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0F14] text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#EA580C]"
             />
           </div>
 
           <div className="lg:col-span-3">
             <label htmlFor="team-filter" className="sr-only">
-              Filter by NBA team
+              Filter by team
             </label>
             <select
               id="team-filter"
@@ -410,7 +410,7 @@ export const PlayerDirectory: React.FC<PlayerDirectoryProps> = ({
           <p className="text-sm text-slate-500 dark:text-slate-400">
             {effectiveTodaysGamesOnly
               ? 'This player or filter may belong to a team that is off today. Switch to All Players to search all 30 franchises.'
-              : 'Adjust your team, position, or live game filters to view the full NBA roster.'}
+              : 'Adjust your team, position, or live game filters to view the full roster.'}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
             {effectiveTodaysGamesOnly && (
@@ -530,7 +530,6 @@ export const PlayerDirectory: React.FC<PlayerDirectoryProps> = ({
                             team={player.team}
                             jersey={player.jersey}
                             name={player.name}
-                            headshotUrl={player.headshotUrl}
                             size="sm"
                           />
                           <div className="min-w-0">
@@ -648,7 +647,6 @@ export const PlayerDirectory: React.FC<PlayerDirectoryProps> = ({
                         team={player.team}
                         jersey={player.jersey}
                         name={player.name}
-                        headshotUrl={player.headshotUrl}
                         size="sm"
                       />
                       <div className="min-w-0">

@@ -435,7 +435,7 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
     return (
       <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-10 text-center">
         <p className="text-sm text-slate-500 dark:text-slate-400">
-          Loading NBA player roster...
+          Loading player roster...
         </p>
       </div>
     );
@@ -471,7 +471,6 @@ export const PlayerCompareStudio: React.FC<PlayerCompareStudioProps> = ({
                 team={focusPlayer.team}
                 jersey={focusPlayer.jersey}
                 name={focusPlayer.name}
-                headshotUrl={focusPlayer.headshotUrl}
                 size="md"
               />
               <div className="min-w-0">

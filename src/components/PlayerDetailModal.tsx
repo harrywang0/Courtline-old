@@ -392,7 +392,6 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
             team={player.team}
             jersey={player.jersey}
             name={player.name}
-            headshotUrl={player.headshotUrl}
             size="lg"
           />
           <div className="min-w-0">

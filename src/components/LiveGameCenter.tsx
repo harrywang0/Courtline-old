@@ -150,7 +150,7 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
         {!heroImgFailed ? (
           <img
             src="/src/assets/images/hero_arena_hardwood_1796684257038.jpg"
-            alt="Dark-lit NBA basketball arena hardwood court under night spotlights"
+            alt="Dark-lit basketball arena hardwood court under night spotlights"
             referrerPolicy="no-referrer"
             onError={() => setHeroImgFailed(true)}
             className="absolute inset-0 w-full h-full object-cover object-center opacity-55"
@@ -166,7 +166,7 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
               <span>{seasonLabel} Regular Season</span>
               <span aria-hidden="true">·</span>
               <span>
-                {espnSourceActive ? 'Live ESPN NBA Feed' : isSampleData ? 'Sample Games (feed unavailable)' : 'Connecting to ESPN...'}
+                {espnSourceActive ? 'Live ESPN Feed' : isSampleData ? 'Sample Games (feed unavailable)' : 'Connecting to ESPN...'}
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums text-[#F97316]">
@@ -180,7 +180,7 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
               </span>
             </div>
             <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight leading-[1.04] text-white">
-              NBA Scoreboard &amp; Real-Time Box Scores
+              Scoreboard &amp; Real-Time Box Scores
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 leading-snug">
               Tap any game to view live box scores.
@@ -297,7 +297,7 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
             )}
           </div>
           <div className="px-3 sm:px-4 py-2 sm:py-2.5 min-w-0">
-            <p className="text-[11px] leading-tight text-slate-400 truncate">Active NBA Players</p>
+            <p className="text-[11px] leading-tight text-slate-400 truncate">Active Players</p>
             <p className="mt-0.5 font-mono text-base sm:text-lg font-semibold tabular-nums leading-tight text-white whitespace-nowrap">
               {players.length}{' '}
               <span className="text-[11px] font-sans font-normal text-slate-400">/ 30 Teams</span>
@@ -306,11 +306,11 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
         </div>
       </section>
 
-      {/* Expandable Inline NBA Slate */}
+      {/* Expandable Inline Slate */}
       <section className="space-y-2 sm:space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
           <h2 className="font-display text-2xl font-bold tracking-tight leading-tight text-slate-900 dark:text-slate-100">
-            Today&apos;s NBA Slate
+            Today&apos;s Slate
           </h2>
           <span className="text-xs text-slate-500 dark:text-slate-400">
             Click any game card to expand live box score
@@ -320,7 +320,7 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
         {games.length === 0 ? (
           <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121821] p-8 text-center space-y-2">
             <p className="text-base font-semibold text-slate-900 dark:text-white">
-              No NBA games scheduled today
+              No games scheduled today
             </p>
             <p className="text-sm text-slate-500 dark:text-slate-400">
               Today&apos;s slate is clear. Explore the Players or Matchup tabs to inspect upcoming matchups and season stats.
@@ -429,10 +429,9 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
                     </span>
 
                     <div className="flex items-center gap-2 text-slate-500 dark:text-slate-400 min-w-0">
-                      <span className="truncate">
-                        {game.broadcast}
-                        {game.isCloseGame ? ' · Clutch' : ''}
-                      </span>
+                      {game.isCloseGame && (
+                        <span className="truncate text-[#EA580C] font-medium">Clutch</span>
+                      )}
                       <span className="inline-flex items-center gap-1 font-medium text-[#EA580C] shrink-0">
                         <span className="hidden sm:inline">
                           {isExpanded ? 'Hide Box Score' : 'Box Score'}
@@ -519,9 +518,7 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
                     {/* Arena + Quarter Scoring Strip */}
                     <div className="px-4 sm:px-5 py-4 border-b border-slate-200/80 dark:border-white/10 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                        <span>
-                          {game.arena} · {game.broadcast}
-                        </span>
+                        <span>{game.arena}</span>
                         <span className="font-mono tabular-nums">
                           {game.source === 'espn'
                             ? 'ESPN Official Box Score'
@@ -656,7 +653,6 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
                                     team={bp.team}
                                     jersey={bp.jersey}
                                     name={bp.name}
-                                    headshotUrl={bp.headshotUrl}
                                     size="sm"
                                   />
                                   <div className="min-w-0">
@@ -752,7 +748,6 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
                                     team={player.team}
                                     jersey={player.jersey}
                                     name={player.name}
-                                    headshotUrl={player.headshotUrl}
                                     size="sm"
                                   />
                                   <div className="min-w-0">
@@ -868,7 +863,6 @@ export const LiveGameCenter: React.FC<LiveGameCenterProps> = ({
                     team={player.team}
                     jersey={player.jersey}
                     name={player.name}
-                    headshotUrl={player.headshotUrl}
                     size="sm"
                   />
                   <div className="min-w-0">

@@ -212,7 +212,7 @@ export async function syncCloudUserPreferences(
   const path = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
   const sanitized = {
-    displayName: sanitizeDisplayName(user.displayName ?? 'NBA Fan'),
+    displayName: sanitizeDisplayName(user.displayName ?? 'Basketball Fan'),
     theme: prefs.theme === 'light' ? 'light' : 'dark',
     defaultStatScope: sanitizeScope(prefs.defaultStatScope),
     favoriteTeam: sanitizeTeamCode(prefs.favoriteTeam),

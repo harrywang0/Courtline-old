@@ -97,7 +97,15 @@ export function normalizeEspnTeamCode(raw?: string, teamSlug?: string): string {
     const slugKey = teamSlug.trim().toLowerCase();
     if (TEAM_SLUG_TO_CODE[slugKey]) return TEAM_SLUG_TO_CODE[slugKey];
   }
-  return raw ? raw.trim().toUpperCase().slice(0, 3) : 'NBA';
+  return raw ? raw.trim().toUpperCase().slice(0, 3) : 'PRO';
+}
+
+export function sanitizeBroadcastLabel(raw?: string): string {
+  const value = (raw ?? '').trim();
+  if (!value) return 'League Pass';
+  if (/^nba\s+tv$/i.test(value)) return 'League TV';
+  const cleaned = value.replace(/\bnba\b/gi, '').replace(/\s+/g, ' ').trim();
+  return cleaned || 'Broadcast';
 }
 
 export function normalizeEspnPosition(raw?: string, fallback?: Position): Position {
@@ -291,9 +299,6 @@ export function parseEspnByAthleteResponse(
     players.push({
       id,
       espnId: String(ath.id),
-      headshotUrl:
-        ath.headshot?.href ??
-        `https://a.espncdn.com/i/headshots/nba/players/full/${ath.id}.png`,
       dataSource: 'espn',
       detailsLoaded: false,
       name: ath.displayName,
@@ -769,7 +774,7 @@ export function parseEspnScoreboardEvents(
     const isCloseGame =
       status === 'live' && period >= 4 && Math.abs(awayScore - homeScore) <= 5;
     const city = comp?.venue?.address?.city;
-    const venueName = comp?.venue?.fullName ?? 'NBA Arena';
+    const venueName = comp?.venue?.fullName ?? 'Arena';
     const awayCode = normalizeEspnTeamCode(away?.team?.abbreviation);
     const homeCode = normalizeEspnTeamCode(home?.team?.abbreviation);
     const espnEventId = event.id ? String(event.id) : undefined;
@@ -782,7 +787,7 @@ export function parseEspnScoreboardEvents(
       quarter,
       clock: comp?.status?.displayClock ?? (status === 'final' ? '0:00' : 'Pre'),
       arena: city ? `${venueName} · ${city}` : venueName,
-      broadcast: comp?.broadcasts?.[0]?.names?.[0] ?? 'League Pass',
+      broadcast: sanitizeBroadcastLabel(comp?.broadcasts?.[0]?.names?.[0]),
       awayTeam: awayCode,
       homeTeam: homeCode,
       awayScore,
@@ -876,9 +881,6 @@ export function parseEspnGameSummary(
         team,
         jersey: ath.jersey ?? '0',
         position: ath.position?.abbreviation ?? 'F',
-        headshotUrl:
-          ath.headshot?.href ??
-          `https://a.espncdn.com/i/headshots/nba/players/full/${ath.id}.png`,
         starter: Boolean(row.starter),
         didNotPlay,
         min: didNotPlay ? 0 : Math.round(toNumber(get('minutes'))),
@@ -1013,7 +1015,7 @@ export function parseEspnTeamNextMatchup(
       ? `${period > 4 ? `OT${period > 5 ? period - 4 : ''}` : `Q${period}`} ${comp?.status?.displayClock ?? ''}`.trim()
       : comp?.status?.type?.shortDetail ?? formatShortDate(nextEvent.date);
   const city = comp?.venue?.address?.city;
-  const venueName = comp?.venue?.fullName ?? 'NBA Arena';
+  const venueName = comp?.venue?.fullName ?? 'Arena';
 
   return {
     team: normTeam,
@@ -1024,7 +1026,7 @@ export function parseEspnTeamNextMatchup(
     dateLabel: formatShortDate(nextEvent.date),
     clockOrTime,
     arena: city ? `${venueName} · ${city}` : venueName,
-    broadcast: comp?.broadcasts?.[0]?.names?.[0] ?? 'NBA League Pass',
+    broadcast: sanitizeBroadcastLabel(comp?.broadcasts?.[0]?.names?.[0]),
     teamScore: status === 'live' ? extractCompetitorScore(teamSide.score) : undefined,
     opponentScore: status === 'live' ? extractCompetitorScore(oppSide.score) : undefined,
     source: 'espn',

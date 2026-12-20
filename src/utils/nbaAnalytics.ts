@@ -1218,7 +1218,7 @@ export function sanitizeId(raw: string): string {
 
 export function sanitizeDisplayName(raw: string): string {
   const trimmed = raw.trim().slice(0, 80);
-  return trimmed.length > 0 ? trimmed : 'NBA Fan';
+  return trimmed.length > 0 ? trimmed : 'Basketball Fan';
 }
 
 export function sanitizeComparisonName(raw: string): string {

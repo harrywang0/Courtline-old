@@ -1,15 +1,14 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { FirebaseError } from 'firebase/app';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
-import { Activity, Bell, GitCompare, Moon, Sun, Users, X } from 'lucide-react';
-import { FALLBACK_SEASON_LABEL, INITIAL_ALERTS, INITIAL_LIVE_GAMES, NBA_PLAYERS } from './data/nbaPlayers';
+import { Activity, GitCompare, LogOut, Moon, Sun, Users, X } from 'lucide-react';
+import { FALLBACK_SEASON_LABEL, INITIAL_LIVE_GAMES, NBA_PLAYERS } from './data/nbaPlayers';
 import { auth, googleProvider } from './firebase/firebase';
 import {
   deleteCloudComparison,
   isDefaultComparisonId,
   isSlotId,
   loadCloudUserPreferences,
-  loadLocalAlerts,
   loadLocalComparisons,
   loadLocalPreferences,
   markComparisonsDirty,
@@ -17,7 +16,6 @@ import {
   pickFreeSlotId,
   reconcileCloudComparisons,
   saveCloudComparison,
-  saveLocalAlerts,
   saveLocalComparisons,
   saveLocalPreferences,
   syncCloudUserPreferences,
@@ -27,8 +25,6 @@ import type {
   GameBoxScorePlayer,
   GameLogEntry,
   LiveGame,
-  LivePlayerBox,
-  MilestoneAlert,
   NBAPlayer,
   NextTeamMatchup,
   SavedComparisonPreset,
@@ -41,14 +37,7 @@ import {
   findMatchupFromScoreboard,
   sanitizeComparisonName,
   sanitizeFavoritePlayerIds,
-  shouldTriggerNotification,
 } from './utils/nbaAnalytics';
-import {
-  detectGameAlerts,
-  detectPlayerAlerts,
-  pruneSnapshots,
-  replaceGameSnapshot,
-} from './utils/liveAlerts';
 import {
   getNavigationViewKey,
   getSavedViewScrollPosition,
@@ -62,20 +51,14 @@ import {
   type LiveBoxTeamTab,
   type LiveGameLockState,
 } from './utils/navigationState';
-import {
-  getNotificationPermission,
-  requestNotificationPermission,
-  sendBrowserNotification,
-  type PushPermissionState,
-} from './utils/notifications';
-import { AlertsAndPreferences } from './components/AlertsAndPreferences';
 import { LiveGameCenter } from './components/LiveGameCenter';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PlayerCompareStudio } from './components/PlayerCompareStudio';
 import { PlayerDetailModal } from './components/PlayerDetailModal';
 import { PlayerDirectory } from './components/PlayerDirectory';
+import { PWAInstallButton } from './components/PWAInstallButton';
 
-type ActiveTab = 'live' | 'players' | 'compare' | 'alerts';
+type ActiveTab = 'live' | 'players' | 'compare';
 
 interface EspnPlayerDetailResponse {
   source?: string;
@@ -86,10 +69,6 @@ interface EspnPlayerDetailResponse {
   last10?: GameLogEntry[];
   seasonHighPts?: number;
 }
-
-// INITIAL_ALERTS used to be shown to every new user as if they were real alerts. They are made-up samples, so
-// they are no longer shown, and copies already saved in someone's browser are dropped on load.
-const SAMPLE_ALERT_IDS = new Set(INITIAL_ALERTS.map((a) => a.id));
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('live');
@@ -114,9 +93,6 @@ export default function App() {
   const [preferences, setPreferences] = useState<UserPreferencesState>(() => loadLocalPreferences());
   const [savedComparisons, setSavedComparisons] = useState<SavedComparisonPreset[]>(() =>
     loadLocalComparisons()
-  );
-  const [alerts, setAlerts] = useState<MilestoneAlert[]>(() =>
-    loadLocalAlerts([]).filter((a) => !SAMPLE_ALERT_IDS.has(a.id))
   );
 
   const [games, setGames] = useState<LiveGame[]>(INITIAL_LIVE_GAMES);
@@ -147,10 +123,6 @@ export default function App() {
   const [keepPlayerOpenOnPlayersTab, setKeepPlayerOpenOnPlayersTab] = useState(false);
   const [teamMatchups, setTeamMatchups] = useState<Record<string, NextTeamMatchup | null>>({});
   const [loadingMatchupTeam, setLoadingMatchupTeam] = useState<string | null>(null);
-  const [pushPermission, setPushPermission] = useState<PushPermissionState>(() =>
-    getNotificationPermission()
-  );
-  const [toastAlert, setToastAlert] = useState<MilestoneAlert | null>(null);
   // Demo mode runs a clearly labelled simulation when live scores are unavailable; it is never on by default
   const [demoMode, setDemoMode] = useState(false);
   const [scoreboardAttempted, setScoreboardAttempted] = useState(false);
@@ -162,16 +134,11 @@ export default function App() {
   const matchupFailedAtRef = useRef<Record<string, number>>({});
   const gamesRef = useRef(games);
   gamesRef.current = games;
-  const alertsRef = useRef(alerts);
-  alertsRef.current = alerts;
   const espnActiveRef = useRef(espnSourceActive);
   espnActiveRef.current = espnSourceActive;
   const rosterSourceRef = useRef(rosterSource);
   rosterSourceRef.current = rosterSource;
-  const firedAlertIdsRef = useRef<Set<string>>(new Set());
-  const boxSnapshotsRef = useRef<Map<string, LivePlayerBox>>(new Map());
   const scoreboardInFlightRef = useRef(false);
-  const playerAlertPollRef = useRef(false);
   const savedComparisonsRef = useRef(savedComparisons);
   savedComparisonsRef.current = savedComparisons;
   const playersRef = useRef(players);
@@ -308,10 +275,6 @@ export default function App() {
     saveLocalComparisons(savedComparisons);
   }, [savedComparisons]);
 
-  useEffect(() => {
-    saveLocalAlerts(alerts.filter((a) => !a.demo));
-  }, [alerts]);
-
   // Debounced cloud sync when signed in
   const scheduleCloudSync = useCallback((currentUser: User | null, nextPrefs: UserPreferencesState) => {
     if (!currentUser) return;
@@ -424,10 +387,10 @@ export default function App() {
     } finally {
       setIsLoadingRoster(false);
     }
-  }, []);
+  }, [clearDataError, reportDataError]);
 
   // Hydrate an individual player's real ESPN multi-season history & game log on demand
-  const loadPlayerDetails = useCallback(async (playerId: string, silent = false) => {
+  const loadPlayerDetails = useCallback(async (playerId: string) => {
     const target = playersRef.current.find((p) => p.id === playerId);
     if (!target || !target.espnId || target.detailsLoaded) return;
     if (detailRequestsRef.current.has(target.espnId)) return;
@@ -478,10 +441,7 @@ export default function App() {
       clearDataError('playerDetail');
     } catch {
       // Keep the existing summary data, but let the user know the history didn't load
-      // Background loads (for alerts) fail quietly; only a player the user asked to open gets an error
-      if (!silent) {
-        reportDataError('playerDetail', "Couldn't load this player's history. Close and reopen the player to retry.");
-      }
+      reportDataError('playerDetail', "Couldn't load this player's history. Close and reopen the player to retry.");
     } finally {
       detailRequestsRef.current.delete(espnId);
       setLoadingDetailIds((prev) => {
@@ -491,90 +451,6 @@ export default function App() {
       });
     }
   }, [clearDataError, reportDataError]);
-
-  const dispatchMilestoneAlert = useCallback((alert: MilestoneAlert) => {
-    setAlerts((prev) => [alert, ...prev.filter((a) => a.id !== alert.id)].slice(0, 40));
-    setToastAlert(alert);
-    // Demo alerts describe pretend games, so they must never reach the person's notification tray
-    if (!alert.demo) void sendBrowserNotification(alert.title, alert.detail);
-  }, []);
-
-  // Dispatch each alert at most once. Ids are built from the game and player, so the same event is recognised
-  // across overlapping polls and, through the saved alert list, across page reloads.
-  const emitAlerts = useCallback(
-    (incoming: MilestoneAlert[]) => {
-      for (const alert of incoming) {
-        if (firedAlertIdsRef.current.has(alert.id)) continue;
-        if (firedAlertIdsRef.current.size > 1000) firedAlertIdsRef.current.clear();
-        firedAlertIdsRef.current.add(alert.id);
-        if (!alert.demo && alertsRef.current.some((a) => a.id === alert.id)) continue;
-        dispatchMilestoneAlert(alert);
-      }
-    },
-    [dispatchMilestoneAlert]
-  );
-
-  // Triple-double, 40-point and career-milestone alerts need player stats, which the scoreboard does not carry.
-  // Poll the box score of each live game and compare it with the last one seen.
-  const pollPlayerAlerts = useCallback(
-    async (latest: LiveGame[]) => {
-      const liveGames = latest.filter((g) => g.status === 'live' && g.espnEventId);
-      pruneSnapshots(boxSnapshotsRef.current, new Set(liveGames.map((g) => g.id)));
-      const wants = prefsRef.current;
-      if (!wants.notifyTripleDoubles && !wants.notifyFortyPointGames && !wants.notifyCareerMilestones) return;
-      if (liveGames.length === 0 || playerAlertPollRef.current) return;
-
-      playerAlertPollRef.current = true;
-      const findRosterPlayer = (espnId: string, id: string) =>
-        playersRef.current.find((r) => (r.espnId && r.espnId === espnId) || r.id === id);
-
-      const pollOne = async (game: LiveGame) => {
-        try {
-          const res = await fetch(`/api/nba/game/${encodeURIComponent(game.espnEventId as string)}`);
-          if (!res.ok) return;
-          const payload = (await res.json()) as GameBoxScorePayload;
-          // Keep the box score shown on the live tab as fresh as the alerts
-          setLiveBoxScoreMap((prev) => ({ ...prev, [game.espnEventId as string]: payload }));
-
-          const result = detectPlayerAlerts({
-            game,
-            payload,
-            previous: boxSnapshotsRef.current,
-            prefs: prefsRef.current,
-            now: new Date(),
-            // Career totals are only trusted once loaded from ESPN; the bundled snapshot is out of date
-            careerPointsBefore: (p) => {
-              const known = findRosterPlayer(p.espnId, p.playerId);
-              return known?.detailsLoaded && known.careerPointsTotal > 0 ? known.careerPointsTotal : null;
-            },
-          });
-          replaceGameSnapshot(boxSnapshotsRef.current, game.id, result.snapshot);
-          emitAlerts(result.alerts);
-
-          // Career-milestone alerts need a real career total, so load it for watchlisted players in play
-          if (prefsRef.current.notifyCareerMilestones) {
-            const watched = new Set(prefsRef.current.favoritePlayerIds);
-            const needDetails = [...payload.awayPlayers, ...payload.homePlayers]
-              .filter((p) => !p.didNotPlay && watched.has(p.playerId))
-              .map((p) => findRosterPlayer(p.espnId, p.playerId))
-              .filter((r): r is NBAPlayer => Boolean(r) && !r?.detailsLoaded);
-            for (const r of needDetails.slice(0, 5)) void loadPlayerDetails(r.id, true);
-          }
-        } catch {
-          // A missed poll costs nothing: the next one compares against the last good snapshot
-        }
-      };
-
-      try {
-        for (let i = 0; i < liveGames.length; i += 3) {
-          await Promise.all(liveGames.slice(i, i + 3).map(pollOne));
-        }
-      } finally {
-        playerAlertPollRef.current = false;
-      }
-    },
-    [emitAlerts, loadPlayerDetails]
-  );
 
   // Fetch live NBA scoreboard for today's date from Express ESPN proxy
   const fetchLiveScoreboard = useCallback(async () => {
@@ -596,28 +472,16 @@ export default function App() {
         const sortedEspn = [...data.games].sort(
           (a, b) => statusOrder[a.status] - statusOrder[b.status]
         );
-        // What we had before this poll, or null when it was only the bundled sample games (nothing real to compare)
-        const previous = espnActiveRef.current ? gamesRef.current : null;
+        // True when the screen was still showing the bundled sample games before this poll
+        const wasSampleData = !espnActiveRef.current;
         espnActiveRef.current = true;
         gamesRef.current = sortedEspn;
         setEspnSourceActive(true);
         setGames(sortedEspn);
         clearDataError('scoreboard');
 
-        if (previous) {
-          const before = new Map(previous.map((g) => [g.id, g]));
-          const now = new Date();
-          emitAlerts(
-            sortedEspn.flatMap((g) =>
-              detectGameAlerts(before.get(g.id), g, now, prefsRef.current, playersRef.current)
-            )
-          );
-        } else {
-          // Real data has arrived: any running demo is over
-          setDemoMode(false);
-          setAlerts((prev) => prev.filter((a) => !a.demo));
-        }
-        void pollPlayerAlerts(sortedEspn);
+        // Real data has arrived: any running demo is over
+        if (wasSampleData) setDemoMode(false);
       } else {
         reportDataError('scoreboard', 'Live scores are temporarily unavailable.');
       }
@@ -628,7 +492,7 @@ export default function App() {
       setScoreboardAttempted(true);
       setIsSyncingEspn(false);
     }
-  }, [clearDataError, reportDataError, emitAlerts, pollPlayerAlerts]);
+  }, [clearDataError, reportDataError]);
 
   useEffect(() => {
     void fetchLiveScoreboard();
@@ -715,15 +579,8 @@ export default function App() {
       });
   }, [focusPlayer, games, teamMatchups]);
 
-  // Auto-dismiss live push toast
-  useEffect(() => {
-    if (!toastAlert) return;
-    const t = window.setTimeout(() => setToastAlert(null), 5500);
-    return () => window.clearTimeout(t);
-  }, [toastAlert]);
-
   // Demo mode: a clearly labelled simulation for when live scores are unavailable. It only runs when the
-  // user turns it on, and its alerts are marked as demo, never saved and never sent as notifications.
+  // user turns it on.
   useEffect(() => {
     if (!demoMode || !isLiveRunning || espnSourceActive) return;
     const interval = window.setInterval(() => {
@@ -736,23 +593,10 @@ export default function App() {
       playersRef.current = step.players;
       setGames(step.games);
       setPlayers(step.players);
-
-      const wants = prefsRef.current;
-      const before = new Map(prevGames.map((g) => [g.id, g]));
-      const now = new Date();
-      const found = [
-        ...step.newAlerts.filter((a) =>
-          shouldTriggerNotification(a.eventType, a.playerId, wants, wants.favoritePlayerIds)
-        ),
-        ...step.games.flatMap((g) => detectGameAlerts(before.get(g.id), g, now, wants, step.players)),
-      ];
-      emitAlerts(
-        found.map((a) => ({ ...a, id: `demo:${tick}:${a.id}`, demo: true, title: `Demo: ${a.title}` }))
-      );
     }, 3000);
 
     return () => window.clearInterval(interval);
-  }, [demoMode, isLiveRunning, espnSourceActive, emitAlerts]);
+  }, [demoMode, isLiveRunning, espnSourceActive]);
 
   const handleToggleDemo = useCallback(() => {
     if (!demoMode) {
@@ -760,8 +604,6 @@ export default function App() {
       return;
     }
     setDemoMode(false);
-    setAlerts((prev) => prev.filter((a) => !a.demo));
-    setToastAlert((t) => (t?.demo ? null : t));
     // Put the sample games back the way they were before the demo moved them
     tickRef.current = 0;
     gamesRef.current = INITIAL_LIVE_GAMES;
@@ -892,7 +734,6 @@ export default function App() {
       const synthetic: NBAPlayer = {
         id: boxPlayer.playerId,
         espnId: boxPlayer.espnId,
-        headshotUrl: boxPlayer.headshotUrl,
         dataSource: 'espn',
         detailsLoaded: false,
         name: boxPlayer.name,
@@ -1107,35 +948,9 @@ export default function App() {
     await signOut(auth);
   };
 
-  const handleRequestPush = async () => {
-    const res = await requestNotificationPermission();
-    setPushPermission(res);
-  };
-
-  const handleSendTestAlert = () => {
-    const topPlayer = players[0];
-    const testAlert: MilestoneAlert = {
-      id: `test-alert-${Date.now()}`,
-      playerId: topPlayer?.id ?? 'nikola-jokic',
-      playerName: topPlayer?.name ?? 'Nikola Jokic',
-      team: topPlayer?.team ?? 'DEN',
-      eventType: 'triple_double',
-      title: `Milestone Alert — ${topPlayer?.name ?? 'Nikola Jokic'} Scoring Watch`,
-      detail: `${topPlayer?.seasonStats.ppg.toFixed(1) ?? '30.0'} PPG · ${topPlayer?.seasonStats.rpg.toFixed(1) ?? '10.0'} RPG · ${topPlayer?.seasonStats.apg.toFixed(1) ?? '8.0'} APG (${seasonLabel} ESPN Live Feed).`,
-      createdAt: new Date().toISOString(),
-      read: false,
-    };
-    dispatchMilestoneAlert(testAlert);
-  };
-
   const selectedPlayer = useMemo(
     () => players.find((p) => p.id === selectedPlayerId) ?? null,
     [players, selectedPlayerId]
-  );
-
-  const unreadAlertsCount = useMemo(
-    () => alerts.filter((a) => !a.read).length,
-    [alerts]
   );
 
   const isFocusPlayerLoading = Boolean(focusPlayer && loadingDetailIds[focusPlayer.id]);
@@ -1148,14 +963,12 @@ export default function App() {
     { id: 'live', label: 'Live', icon: Activity },
     { id: 'players', label: 'Players', icon: Users },
     { id: 'compare', label: 'Matchup', icon: GitCompare },
-    { id: 'alerts', label: 'Alerts', icon: Bell },
   ];
 
   const previousScreenLabelMap: Record<ActiveTab, string> = {
     live: 'Live Scoreboard',
     players: 'Players',
     compare: 'Matchup',
-    alerts: 'Alerts',
   };
 
   return (
@@ -1172,7 +985,7 @@ export default function App() {
             Courtline
           </button>
 
-          {/* Zone 2: 4 concise single-line text nav links (Desktop) */}
+          {/* Zone 2: 3 concise single-line text nav links (Desktop) */}
           <nav
             aria-label="Primary navigation"
             className="hidden md:flex items-center gap-7 text-sm font-medium"
@@ -1192,27 +1005,36 @@ export default function App() {
                   }`}
                 >
                   {item.label}
-                  {item.id === 'alerts' && unreadAlertsCount > 0 ? ` (${unreadAlertsCount})` : ''}
                 </button>
               );
             })}
           </nav>
 
-          {/* Zone 3: Single primary action */}
-          <div className="flex items-center shrink-0">
+          {/* Zone 3: Account */}
+          <div className="flex items-center gap-2.5 shrink-0 min-w-0">
             {user ? (
-              <button
-                type="button"
-                onClick={() => handleNavigateTab('alerts')}
-                className="min-h-[36px] px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-white/15 text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-white/5 transition-colors whitespace-nowrap shrink-0 max-w-[160px] truncate"
-              >
-                {user.displayName ?? 'Account'}
-              </button>
+              <>
+                <span
+                  className="hidden sm:block text-xs font-semibold text-slate-700 dark:text-slate-200 max-w-[160px] truncate"
+                  title={syncStatus}
+                >
+                  {user.displayName ?? 'Signed in'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-white/15 text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-white/5 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                  Sign Out
+                </button>
+              </>
             ) : (
               <button
                 type="button"
+                disabled={authLoading}
                 onClick={() => void handleSignIn()}
-                className="min-h-[36px] px-4 py-1.5 text-xs font-semibold rounded-lg bg-[#EA580C] text-white hover:bg-[#DC4F08] transition-colors whitespace-nowrap shrink-0"
+                className="min-h-[36px] px-4 py-1.5 text-xs font-semibold rounded-lg bg-[#EA580C] text-white hover:bg-[#DC4F08] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
               >
                 Sign In
               </button>
@@ -1221,7 +1043,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Sub-header Workspace Utility Strip (Night Game Mode Toggle + Watchlist Summary) */}
+      {/* Sub-header Workspace Utility Strip (Install + Night Game Mode Toggle + Watchlist Summary) */}
       <div className="border-b border-slate-200/80 dark:border-white/8 bg-white/60 dark:bg-[#10161F]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-1.5 flex items-center justify-between gap-4 text-xs">
           <div className="flex items-center gap-3 text-slate-600 dark:text-slate-400 min-w-0 truncate">
@@ -1231,33 +1053,36 @@ export default function App() {
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums truncate">
               {rosterSource === 'espn'
-                ? `ESPN Live · ${players.length} Players (${seasonLabel})`
+                ? `Live · ${players.length} Players (${seasonLabel})`
                 : isLoadingRoster
-                  ? 'Syncing ESPN NBA Roster...'
+                  ? 'Syncing Roster...'
                   : `${players.length} Players · Cached`}
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={() =>
-              handleUpdatePreferences({ theme: isDark ? 'light' : 'dark' })
-            }
-            aria-label={isDark ? 'Switch to light mode' : 'Switch to night game dark mode'}
-            className="inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-md border border-slate-200 dark:border-white/10 bg-white dark:bg-[#161F2C] text-slate-700 dark:text-slate-200 hover:border-[#EA580C]/50 transition-colors font-medium whitespace-nowrap shrink-0"
-          >
-            {isDark ? (
-              <>
-                <Sun className="w-3.5 h-3.5 text-[#F97316]" aria-hidden="true" />
-                Light Mode
-              </>
-            ) : (
-              <>
-                <Moon className="w-3.5 h-3.5 text-slate-700" aria-hidden="true" />
-                Night Mode
-              </>
-            )}
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton compact />
+            <button
+              type="button"
+              onClick={() =>
+                handleUpdatePreferences({ theme: isDark ? 'light' : 'dark' })
+              }
+              aria-label={isDark ? 'Switch to light mode' : 'Switch to night game dark mode'}
+              className="inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-md border border-slate-200 dark:border-white/10 bg-white dark:bg-[#161F2C] text-slate-700 dark:text-slate-200 hover:border-[#EA580C]/50 transition-colors font-medium whitespace-nowrap shrink-0"
+            >
+              {isDark ? (
+                <>
+                  <Sun className="w-3.5 h-3.5 text-[#F97316]" aria-hidden="true" />
+                  Light Mode
+                </>
+              ) : (
+                <>
+                  <Moon className="w-3.5 h-3.5 text-slate-700" aria-hidden="true" />
+                  Night Mode
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1369,39 +1194,12 @@ export default function App() {
             onSelectPlayerDetail={(p) => handleSelectPlayerModal(p.id)}
           />
         )}
-
-        {activeTab === 'alerts' && (
-          <div className={selectedPlayer ? 'hidden' : undefined}>
-            <AlertsAndPreferences
-              user={user}
-              authLoading={authLoading}
-              syncStatus={syncStatus}
-              preferences={preferences}
-              alerts={alerts}
-              players={players}
-              pushPermission={pushPermission}
-              onUpdatePreferences={handleUpdatePreferences}
-              onRequestPushPermission={handleRequestPush}
-              onSendTestNotification={handleSendTestAlert}
-              onMarkAlertRead={(id) =>
-                setAlerts((prev) => prev.map((a) => (a.id === id ? { ...a, read: true } : a)))
-              }
-              onMarkAllAlertsRead={() =>
-                setAlerts((prev) => prev.map((a) => ({ ...a, read: true })))
-              }
-              onRemoveWatchlistPlayer={handleToggleFavorite}
-              onSelectPlayer={(p) => handleSelectPlayerModal(p.id)}
-              onSignIn={() => void handleSignIn()}
-              onSignOut={() => void handleSignOut()}
-            />
-          </div>
-        )}
       </main>
 
       {/* Quiet Desktop Footer */}
       <footer className="hidden md:block border-t border-slate-200 dark:border-white/8 py-6">
         <div className="max-w-7xl mx-auto px-6 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-          <span>Courtline · NBA Player Analytics &amp; Live Night-Game Tracker</span>
+          <span>Courtline · Basketball Player Analytics &amp; Live Night-Game Tracker</span>
           <span>
             {seasonLabel} Season · {players.length} Players · All 30 Franchises
           </span>
@@ -1413,7 +1211,7 @@ export default function App() {
         aria-label="Mobile navigation"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 dark:border-white/10 bg-white/95 dark:bg-[#0B0F14]/95 backdrop-blur-md pb-safe"
       >
-        <div className="grid grid-cols-4 h-14">
+        <div className="grid grid-cols-3 h-14">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = selectedPlayer ? item.id === 'players' : activeTab === item.id;
@@ -1438,37 +1236,6 @@ export default function App() {
           })}
         </div>
       </nav>
-
-      {/* Live Push Notification Toast Banner */}
-      {toastAlert && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed bottom-16 md:bottom-6 right-4 z-50 w-[calc(100vw-2rem)] max-w-sm rounded-xl border border-[#EA580C]/40 bg-white dark:bg-[#151D28] p-4 shadow-xl"
-        >
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-xs font-mono font-semibold text-[#EA580C]">
-                {toastAlert.team} · Live Alert
-              </p>
-              <p className="text-sm font-semibold text-slate-900 dark:text-white mt-0.5">
-                {toastAlert.title}
-              </p>
-              <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
-                {toastAlert.detail}
-              </p>
-            </div>
-            <button
-              type="button"
-              aria-label="Dismiss notification"
-              onClick={() => setToastAlert(null)}
-              className="min-w-[36px] min-h-[36px] -mr-1.5 -mt-1.5 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
 
       <OfflineIndicator />
     </div>

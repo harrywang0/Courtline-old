@@ -1,11 +1,10 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { NBA_TEAMS } from '../data/nbaTeams';
 
 interface PlayerAvatarProps {
   team: string;
   jersey: string;
   name: string;
-  headshotUrl?: string;
   size?: 'sm' | 'md' | 'lg';
 }
 
@@ -13,10 +12,8 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
   team,
   jersey,
   name,
-  headshotUrl,
   size = 'md',
 }) => {
-  const [imgFailed, setImgFailed] = useState(false);
   const teamInfo = NBA_TEAMS[team];
   const bg = teamInfo?.primaryColor ?? '#1E293B';
   const accent = teamInfo?.secondaryColor ?? '#EA580C';
@@ -27,27 +24,6 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
       : size === 'lg'
         ? 'w-14 h-14 text-lg'
         : 'w-10 h-10 text-sm';
-
-  if (headshotUrl && !imgFailed) {
-    return (
-      <div
-        className={`${dimensions} shrink-0 rounded-lg overflow-hidden relative border border-white/15 select-none`}
-        style={{
-          backgroundColor: bg,
-          boxShadow: `inset 0 -2px 0 0 ${accent}`,
-        }}
-      >
-        <img
-          src={headshotUrl}
-          alt={name}
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          onError={() => setImgFailed(true)}
-          className="w-full h-full object-cover object-top"
-        />
-      </div>
-    );
-  }
 
   return (
     <div
