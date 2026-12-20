@@ -90,7 +90,7 @@ test('switching from Matchup to Players without having selected a player opens t
   });
 });
 
-test('switching to Live or Alerts closes the active player view cleanly', () => {
+test('switching to Live closes the active player view cleanly', () => {
   const toLive = resolveTabNavigation(
     {
       activeTab: 'players',
